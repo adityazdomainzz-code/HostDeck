@@ -1,0 +1,16 @@
+[Unit]
+Description=HostDeck DHCP and DNS for VPS instances
+Requires=hostdeck-net.service
+After=hostdeck-net.service
+
+[Service]
+EnvironmentFile=/etc/hostdeck/hostdeck.env
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/dev/null --bind-dynamic --except-interface=lo \
+  --interface=${HOSTDECK_BRIDGE} --dhcp-range=${HOSTDECK_NET}.0.0,static,255.255.255.0,infinite \
+  --dhcp-hostsdir=/var/lib/hostdeck-net/dhcp-hosts --dhcp-leasefile=/var/lib/hostdeck-net/leases \
+  --dhcp-authoritative --domain-needed --bogus-priv --no-hosts --pid-file=
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

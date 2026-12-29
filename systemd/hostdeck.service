@@ -1,0 +1,16 @@
+[Unit]
+Description=HostDeck control panel
+After=network-online.target hostdeck-dhcp.service docker.service incus.service libvirtd.service caddy.service
+Wants=network-online.target hostdeck-dhcp.service
+
+[Service]
+EnvironmentFile=/etc/hostdeck/hostdeck.env
+Environment=NODE_ENV=production HOME=/root PATH=/opt/hostdeck/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+WorkingDirectory=/opt/hostdeck/app
+ExecStart=/opt/hostdeck/node/bin/node --disable-warning=ExperimentalWarning server/index.js
+Restart=always
+RestartSec=3
+UMask=0022
+
+[Install]
+WantedBy=multi-user.target

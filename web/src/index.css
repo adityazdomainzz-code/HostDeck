@@ -1,0 +1,42 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/dm-sans';
+@import '@xterm/xterm/css/xterm.css';
+
+@theme {
+  --font-sans: 'DM Sans Variable', system-ui, sans-serif;
+  --color-canvas: #f4f5ff;
+  --color-ink: #1d1e30;
+  --color-muted: #5f6178;
+  --color-line: #e2e3f2;
+  --color-brand: #673de6;
+  --color-brand-dark: #5025d1;
+  --color-brand-soft: #ebe4ff;
+  --color-good: #00805f;
+  --color-good-soft: #def4f0;
+  --color-warn: #9a5700;
+  --color-warn-soft: #fff1da;
+  --color-bad: #cc2347;
+  --color-bad-soft: #ffe8ef;
+}
+
+@layer base {
+  html { background: var(--color-canvas); color: var(--color-ink); }
+  body { font-family: var(--font-sans); font-size: 15px; line-height: 1.5; }
+  button:not(:disabled), select, summary { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
+  h1, h2, h3 { text-wrap: balance; }
+}
+@layer components {
+  .field {
+    @apply w-full rounded-lg border border-line bg-white px-3 py-2 text-ink placeholder:text-muted/60;
+  }
+  .field:focus { outline: 2px solid var(--color-brand); outline-offset: -1px; }
+  .card { @apply rounded-2xl border border-line bg-white; }
+  .th { @apply px-4 py-3 text-left text-[13px] font-medium text-muted whitespace-nowrap; }
+  .td { @apply border-t border-line px-4 py-3 align-middle; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+.xterm { padding: 12px; height: 100%; }
+.xterm, .xterm .xterm-viewport { background-color: var(--color-ink) !important; }

@@ -1,0 +1,35 @@
+{
+  "name": "hostdeck",
+  "version": "1.0.0",
+  "description": "Self-hosted VPS, hypervisor and website hosting control panel",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "build": "vite build",
+    "test": "node --disable-warning=ExperimentalWarning --test --test-force-exit test/*.test.js"
+  },
+  "dependencies": {
+    "@fastify/static": "^11.0.0",
+    "fastify": "^5.12.10",
+    "node-pty": "^1.1.0",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@fontsource-variable/dm-sans": "^6.0.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@vitejs/plugin-react": "^6.4.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "lucide-react": "^1.96.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.8",
+    "tailwindcss": "^4.3.5",
+    "vite": "^8.4.6"
+  }
+}

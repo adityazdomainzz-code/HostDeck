@@ -1,0 +1,13 @@
+[Unit]
+Description=HostDeck private network bridge
+After=network-pre.target
+Before=libvirtd.service incus.service docker.service libvirt-guests.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/hostdeck/hostdeck.env
+ExecStart=/bin/sh /opt/hostdeck/app/scripts/network-up.sh
+
+[Install]
+WantedBy=multi-user.target

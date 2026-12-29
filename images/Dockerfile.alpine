@@ -1,0 +1,5 @@
+ARG BASE
+FROM ${BASE}
+RUN apk add --no-cache openssh bash sudo ca-certificates curl nano less procps iproute2 iputils
+COPY entrypoint.sh /usr/local/sbin/hostdeck-entrypoint
+CMD ["/bin/sh", "/usr/local/sbin/hostdeck-entrypoint"]
