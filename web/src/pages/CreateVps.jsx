@@ -21,15 +21,43 @@ function Choice({ checked, disabled, name, onChange, children }) {
   );
 }
 
-export function CreateVps({ info, onClose, onCreated }) {
+/** How to sign in as root: a password, SSH keys or both. `value` is {password, keyIds}. */
+export function RootAccess({ value, onChange }) {
   const { data: keys } = useApi('/ssh-keys');
-  const firstReady = Object.keys(ENGINE_INFO).find((id) => info.engines[id].ok) || 'docker';
+  const [draft, setDraft] = useState(value.password);
+  const [usePassword, setUsePassword] = useState(true);
+  const setPassword = (password) => { setDraft(password); onChange({ ...value, password }); };
+  return (
+    <fieldset className="space-y-3">
+      <legend className="mb-2 text-sm font-medium">Root access</legend>
+      <label className="flex items-center gap-2"><input type="checkbox" className="size-4 accent-brand" checked={usePassword} onChange={(e) => { setUsePassword(e.target.checked); onChange({ ...value, password: e.target.checked ? draft || randomPassword() : '' }); }} />Sign in with a password</label>
+      {usePassword && (
+        <div>
+          <div className="flex items-center gap-1">
+            <input className="field font-mono" aria-label="Root password" value={value.password} onChange={(e) => setPassword(e.target.value)} minLength={10} maxLength={128} required autoComplete="off" />
+            <CopyButton text={value.password} label="Copy password" /><IconButton icon={RotateCw} label="New password" onClick={() => setPassword(randomPassword())} />
+          </div>
+          <p className="mt-1.5 text-[13px] text-muted">Save it now. The panel does not store it.</p>
+        </div>
+      )}
+      {keys?.map((k) => (
+        <label key={k.id} className="flex items-center gap-2">
+          <input type="checkbox" className="size-4 accent-brand" checked={value.keyIds.includes(k.id)} onChange={(e) => onChange({ ...value, keyIds: e.target.checked ? [...value.keyIds, k.id] : value.keyIds.filter((i) => i !== k.id) })} />
+          SSH key <Badge>{k.name}</Badge>
+        </label>
+      ))}
+      {keys?.length === 0 && <p className="text-[13px] text-muted">Add keys on the SSH keys page to use them here.</p>}
+    </fieldset>
+  );
+}
+
+export function CreateVps({ info, onClose, onCreated }) {
+  const firstReady = Object.keys(ENGINE_INFO).find((id) => info.engines[id].ok) || Object.keys(ENGINE_INFO)[0];
+  const range = info.portRange || [1, 65535];
   const fits = SIZES.filter(([, cpu, mem]) => cpu <= info.limits.vcpus && mem <= info.limits.memoryMb);
   const [, cpu0, mem0, disk0] = fits[0] || ['', 1, 512, 10];
   const [form, setForm] = useState({ name: '', engine: firstReady, os: 'ubuntu-24.04', vcpus: cpu0, memoryMb: mem0, diskGb: disk0 });
-  const [usePassword, setUsePassword] = useState(true);
-  const [password, setPassword] = useState(() => randomPassword());
-  const [keyIds, setKeyIds] = useState([]);
+  const [access, setAccess] = useState(() => ({ password: randomPassword(), keyIds: [] }));
   const [ports, setPorts] = useState([]);
   const set = (change) => setForm((f) => ({ ...f, ...change }));
   const editPort = (i, change) => setPorts((list) => list.map((p, n) => (n === i ? { ...p, ...change } : p)));
@@ -38,7 +66,7 @@ export function CreateVps({ info, onClose, onCreated }) {
   const submit = async () => {
     const vps = await post('/vps', {
       ...form, vcpus: Number(form.vcpus), memoryMb: Number(form.memoryMb), diskGb: Number(form.diskGb),
-      password: usePassword ? password : '', keyIds,
+      ...access,
       ports: ports.map((p) => ({ guestPort: Number(p.guestPort), hostPort: Number(p.hostPort) })),
     });
     onCreated(vps);
@@ -87,26 +115,7 @@ export function CreateVps({ info, onClose, onCreated }) {
         {form.engine === 'docker' && <p className="mt-2 text-[13px] text-muted">Docker enforces the disk size only on some storage setups. The VPS page shows whether it applies.</p>}
       </div>
 
-      <fieldset className="space-y-3">
-        <legend className="mb-2 text-sm font-medium">Root access</legend>
-        <label className="flex items-center gap-2"><input type="checkbox" className="size-4 accent-brand" checked={usePassword} onChange={(e) => setUsePassword(e.target.checked)} />Sign in with a password</label>
-        {usePassword && (
-          <div>
-            <div className="flex items-center gap-1">
-              <input className="field font-mono" aria-label="Root password" value={password} onChange={(e) => setPassword(e.target.value)} minLength={10} maxLength={128} required autoComplete="off" />
-              <CopyButton text={password} label="Copy password" /><IconButton icon={RotateCw} label="New password" onClick={() => setPassword(randomPassword())} />
-            </div>
-            <p className="mt-1.5 text-[13px] text-muted">Save it now. The panel does not store it.</p>
-          </div>
-        )}
-        {keys?.map((k) => (
-          <label key={k.id} className="flex items-center gap-2">
-            <input type="checkbox" className="size-4 accent-brand" checked={keyIds.includes(k.id)} onChange={(e) => setKeyIds((ids) => (e.target.checked ? [...ids, k.id] : ids.filter((i) => i !== k.id)))} />
-            SSH key <Badge>{k.name}</Badge>
-          </label>
-        ))}
-        {keys?.length === 0 && <p className="text-[13px] text-muted">Add SSH keys under Security & Backups to use them here.</p>}
-      </fieldset>
+      <RootAccess value={access} onChange={setAccess} />
 
       <fieldset>
         <legend className="mb-1 text-sm font-medium">Ports</legend>
@@ -114,7 +123,7 @@ export function CreateVps({ info, onClose, onCreated }) {
         <div className="space-y-2">
           {ports.map((p, i) => (
             <div key={i} className="flex items-end gap-2">
-              <Field label="Public port"><input className="field" type="number" min="1" max="65535" value={p.hostPort} onChange={(e) => editPort(i, { hostPort: e.target.value })} required /></Field>
+              <Field label="Public port"><input className="field" type="number" min={range[0]} max={range[1]} placeholder="Any free" value={p.hostPort} onChange={(e) => editPort(i, { hostPort: e.target.value })} /></Field>
               <Field label="Port in the VPS"><input className="field" type="number" min="1" max="65535" value={p.guestPort} onChange={(e) => editPort(i, { guestPort: e.target.value })} required /></Field>
               <IconButton icon={X} label="Remove port" onClick={() => setPorts((list) => list.filter((_, n) => n !== i))} />
             </div>

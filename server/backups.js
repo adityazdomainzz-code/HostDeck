@@ -1,6 +1,9 @@
 import { createReadStream } from 'node:fs';
 import { mkdir, mkdtemp, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { isAdmin, mine, owns } from './access.js';
+import { assertQuota } from './quota.js';
+import { backupServer, getServer, restoreServer } from './minecraft.js';
 import { appVolumes, getApp, startApp, stopApp } from './apps.js';
 import { config } from './config.js';
 import { all, exec, get, getSetting, insert, log, setSetting, update } from './db.js';
@@ -12,7 +15,7 @@ import { createQueue, exclusive } from './lib/util.js';
 import { S, body } from './lib/validate.js';
 import { getSite } from './sites.js';
 import { getReadyVps, withVps } from './vps.js';
-import { siteHome } from './webserver.js';
+import { applyRuntime, siteHome } from './webserver.js';
 
 const LONG = { timeout: 3600_000 };
 const queue = createQueue(); // one backup at a time keeps disk load bearable
@@ -46,10 +49,20 @@ const kinds = {
         const old = path.join(tmp, 'previous');
         await rename(home, old).catch((err) => { if (err.code !== 'ENOENT') throw err; });
         await rename(path.join(tmp, path.basename(home)), home);
+        if (getSite(id).user_id) await applyRuntime(getSite(id)); // the container still holds the old folder
       } finally {
         await rm(tmp, { recursive: true, force: true });
       }
     },
+  },
+  minecraft: {
+    find: (id) => {
+      const s = getServer(id);
+      if (s.status !== 'ready') throw conflict('This Minecraft server is not ready');
+      return { label: s.name, extension: 'minecraft.tar.gz' };
+    },
+    backup: backupServer,
+    restore: restoreServer,
   },
   app: {
     find: (id) => {
@@ -108,10 +121,14 @@ async function withStoppedApp(id, fn) {
   });
 }
 
+const TABLE = { vps: 'vps', site: 'sites', app: 'apps', database: 'databases', minecraft: 'minecraft' };
+
 function startBackup(kind, refId, scheduled = false) {
   const { label, extension } = kinds[kind].find(refId);
+  const owner = get(`SELECT user_id FROM ${TABLE[kind]} WHERE id = ?`, refId)?.user_id || null;
+  if (!scheduled) assertQuota(owner, { backups: 1 });
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '');
-  const row = { kind, ref_id: refId, label, scheduled: scheduled ? 1 : 0, created: Date.now(), file: '' };
+  const row = { user_id: owner, kind, ref_id: refId, label, scheduled: scheduled ? 1 : 0, created: Date.now(), file: '' };
   const id = insert('backups', row);
   const file = path.join(config.backupsDir, `${kind}-${label}-${stamp}-${id}.${extension}`);
   update('backups', id, { file });
@@ -144,10 +161,11 @@ async function removeBackup(row) {
 }
 
 const targets = () => [
-  ...all("SELECT id, name AS label FROM vps WHERE status = 'ready'").map((r) => ({ kind: 'vps', ...r })),
-  ...all("SELECT id, domain AS label FROM sites WHERE type IN ('static','php','node')").map((r) => ({ kind: 'site', ...r })),
-  ...all("SELECT id, slug AS label FROM apps WHERE status = 'ready'").map((r) => ({ kind: 'app', ...r })),
-  ...all('SELECT id, name AS label FROM databases').map((r) => ({ kind: 'database', ...r })),
+  ...all("SELECT id, user_id, name AS label FROM minecraft WHERE status = 'ready'").map((r) => ({ kind: 'minecraft', ...r })),
+  ...all("SELECT id, user_id, name AS label FROM vps WHERE status = 'ready'").map((r) => ({ kind: 'vps', ...r })),
+  ...all("SELECT id, user_id, domain AS label FROM sites WHERE type IN ('static','php','node')").map((r) => ({ kind: 'site', ...r })),
+  ...all("SELECT id, user_id, slug AS label FROM apps WHERE status = 'ready'").map((r) => ({ kind: 'app', ...r })),
+  ...all('SELECT id, user_id, name AS label FROM databases').map((r) => ({ kind: 'database', ...r })),
 ];
 
 const DEFAULT_SCHEDULE = { enabled: false, hour: 3, keep: 7 };
@@ -179,16 +197,16 @@ export function startBackups() {
 }
 
 export function registerBackups(app) {
-  app.get('/api/backups', async () => ({
-    backups: all('SELECT * FROM backups ORDER BY id DESC').map(({ file, ...b }) => ({ ...b, fileName: path.basename(file), scheduled: !!b.scheduled })),
-    targets: targets(),
-    schedule: getSetting('backupSchedule', DEFAULT_SCHEDULE),
-    directory: config.backupsDir,
+  app.get('/api/backups', async (req) => ({
+    backups: mine(req, all('SELECT * FROM backups ORDER BY id DESC')).map(({ file, ...b }) => ({ ...b, fileName: path.basename(file), scheduled: !!b.scheduled })),
+    targets: mine(req, targets()),
+    ...(isAdmin(req) && { schedule: getSetting('backupSchedule', DEFAULT_SCHEDULE), directory: config.backupsDir }),
   }));
 
   app.post('/api/backups', {
     schema: { body: body(['kind', 'id'], { kind: { enum: Object.keys(kinds) }, id: { type: 'integer' } }) },
   }, async (req, reply) => {
+    if (!owns(req.session, TABLE[req.body.kind], req.body.id)) throw notFound('Item');
     reply.code(202);
     return { id: startBackup(req.body.kind, req.body.id).id };
   });
@@ -207,6 +225,7 @@ export function registerBackups(app) {
   app.post('/api/backups/:id/restore', { schema: { params: S.id } }, async (req, reply) => {
     const row = getBackup(req.params.id);
     if (row.status !== 'ready') throw conflict('This backup is not complete');
+    if (!owns(req.session, TABLE[row.kind], row.ref_id)) throw notFound('The original');
     kinds[row.kind].find(row.ref_id); // fails with a clear message when the original was deleted
     update('backups', row.id, { status: 'restoring', error: null });
     queue(() => kinds[row.kind].restore(row.ref_id, row.file)).then(() => {

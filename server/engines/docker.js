@@ -16,7 +16,7 @@ const BASES = {
   'centos-stream-10': 'quay.io/centos/centos:stream10',
 };
 
-function api(url) {
+export function api(url) {
   return new Promise((resolve, reject) => {
     http.get({ socketPath: '/var/run/docker.sock', path: url, timeout: 8000 }, (res) => {
       let body = '';
@@ -96,6 +96,12 @@ export async function create(vps, { password, sshKeys }, progress) {
 export const start = (vps) => docker(['start', instance(vps)]);
 export const stop = (vps) => docker(['stop', '-t', '15', instance(vps)]);
 export const reboot = (vps) => docker(['restart', '-t', '15', instance(vps)]);
+
+export const resize = (vps) => docker(['update', '--cpus', String(vps.vcpus), '--memory', `${vps.memory_mb}m`, '--memory-swap', `${vps.memory_mb}m`, instance(vps)]);
+export async function setPassword(vps, password) {
+  await docker(['exec', '-i', instance(vps), 'chpasswd'], { input: `root:${password}\n` });
+  await docker(['exec', '-i', instance(vps), 'sh', '-s', 'yes'], { input: await readFile(path.join(config.appDir, 'images/configure-ssh.sh')) });
+}
 
 export async function destroy(vps) {
   await tryRun('docker', ['rm', '-f', '-v', instance(vps)]);

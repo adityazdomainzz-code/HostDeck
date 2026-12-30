@@ -206,6 +206,7 @@ systemctl daemon-reload
 quiet systemctl enable hostdeck-net hostdeck-dhcp hostdeck
 quiet systemctl restart hostdeck-net hostdeck-dhcp
 quiet systemctl enable --now libvirtd mariadb postgresql caddy
+quiet sh "$APP/scripts/prepare.sh"
 quiet systemctl start incus
 quiet incus admin waitready --timeout 60
 
@@ -236,7 +237,7 @@ if ! ufw status | grep -q '^Status: active'; then
   others=$(ss -Hltn | awk '$4 !~ /^(127\.|\[::1\])/ {print $4}' | grep -v "%\|^${NET//./\\.}\.\|^192\.168\.122\." | sed 's/.*://' | sort -nu |
     while read -r p; do [[ $known == *" $p "* ]] || printf '%s ' "$p"; done)
   if [ -z "$others" ]; then quiet ufw --force enable
-  else warn "The firewall is off, because other services listen on port(s): ${others}. Allow what you need under Security & Backups and turn it on there."
+  else warn "The firewall is off, because other services listen on port(s): ${others}. Allow what you need on the Firewall page and turn it on there."
   fi
 fi
 
@@ -249,7 +250,7 @@ if [ ! -f "$DATA/.installed" ]; then
 fi
 quiet systemctl restart hostdeck
 for _ in $(seq 60); do
-  curl -ksf --noproxy '*' "https://127.0.0.1:$PORT/" >/dev/null && ready=yes && break
+  curl -ksf --noproxy 127.0.0.1 "https://127.0.0.1:$PORT/" >/dev/null && ready=yes && break
   sleep 1
 done
 [ "${ready:-no}" = yes ] || { journalctl -u hostdeck -n 30 --no-pager >>"$LOG"; false; }
@@ -262,6 +263,6 @@ if [ -n "$PASSWORD" ]; then
 else
   printf '  Password:  unchanged (new one: sudo hostdeck reset-password)\n'
 fi
-printf '  The browser warns about the self-signed certificate on the first visit. Set a domain\n  under Security & Backups, Panel settings, to get a trusted one.\n'
+printf '  The browser warns about the self-signed certificate on the first visit. Set a domain\n  under Panel settings to get a trusted one.\n'
 for w in ${WARNINGS[@]+"${WARNINGS[@]}"}; do printf '\n\033[1;33m  ! %s\033[0m' "$w"; done
 echo

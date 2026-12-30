@@ -3,10 +3,12 @@ import { Database, KeyRound, Plus, Trash2 } from 'lucide-react';
 import { Button, Card, Confirm, Empty, Field, FormModal, IconButton, Loading, Modal, Notice, Page, Secret, Table } from '../components/ui.jsx';
 import { del, post, useApi } from '../lib/api.js';
 import { bytes } from '../lib/format.js';
+import { useIsAdmin } from '../lib/session.js';
 
 const LABELS = { host: 'Host', port: 'Port', database: 'Database', username: 'Username', password: 'Password', path: 'File' };
 
 export function Databases() {
+  const admin = useIsAdmin();
   const { data, error, reload } = useApi('/databases', 20000);
   const [dialog, setDialog] = useState(null);
   const [form, setForm] = useState({ engine: 'mysql', name: '' });
@@ -14,7 +16,7 @@ export function Databases() {
   const add = <Button icon={Plus} disabled={!data} onClick={() => { setForm({ engine: 'mysql', name: '' }); setDialog({ type: 'create' }); }}>Create database</Button>;
   const engine = (id) => data.engines.find((e) => e.id === id);
   return (
-    <Page title="Databases" intro="MySQL, PostgreSQL and SQLite databases for your websites. They accept connections from this server only." actions={add}>
+    <Page title="Databases" intro={`${admin ? 'MySQL, PostgreSQL and SQLite' : 'MySQL'} databases for your websites. They accept connections from this server only.`} actions={add}>
       {data?.engines.filter((e) => !e.ok).map((e) => <Notice key={e.id} tone="warn" className="mb-4">{e.label} is not running.</Notice>)}
       {!data ? <Loading error={error} /> : (
         <Card flush>
@@ -22,7 +24,7 @@ export function Databases() {
             <Table head={['Name', 'Type', 'Size', '']}>
               {data.databases.map((d) => (
                 <tr key={d.id}>
-                  <td className="td font-medium">{d.name}{d.path && <div className="text-[13px] font-normal text-muted">{d.path}</div>}</td><td className="td">{engine(d.engine).label}</td><td className="td tabular-nums">{bytes(d.size)}</td>
+                  <td className="td font-medium">{d.name}{d.path && <div className="text-[13px] font-normal text-muted">{d.path}</div>}{admin && d.owner && <div className="text-[13px] font-normal text-muted">Customer: {d.owner}</div>}</td><td className="td">{engine(d.engine).label}</td><td className="td tabular-nums">{bytes(d.size)}</td>
                   <td className="td"><div className="flex justify-end">
                     {d.engine !== 'sqlite' && <IconButton icon={KeyRound} label={`New password for ${d.name}`} onClick={() => setDialog({ type: 'password', d })} />}
                     <IconButton icon={Trash2} label={`Delete ${d.name}`} onClick={() => setDialog({ type: 'delete', d })} />

@@ -9,7 +9,7 @@ const join = (dir, name) => `${dir === '/' ? '' : dir}/${name}`;
 const q = (path) => `path=${encodeURIComponent(path)}`;
 const ARCHIVE = /\.(zip|tar|tgz|tar\.(gz|xz|bz2|zst))$/i;
 
-function Editor({ path, onClose }) {
+function Editor({ base, path, onClose }) {
   const [file, setFile] = useState(null);
   const [text, setText] = useState('');
   const [error, setError] = useState(null);
@@ -19,13 +19,13 @@ function Editor({ path, onClose }) {
   const dirty = file && text !== file.content;
   useEffect(() => {
     dialog.current.showModal();
-    api(`/files/content?${q(path)}`).then((f) => { setFile(f); setText(f.content); }, (err) => setError(err.message));
-  }, [path]);
+    api(`${base}/content?${q(path)}`).then((f) => { setFile(f); setText(f.content); }, (err) => setError(err.message));
+  }, [base, path]);
   const save = async () => {
     setBusy(true);
     setError(null);
     try {
-      const { modified } = await api('/files/content', { method: 'PUT', body: { path: file.path, content: text, modified: file.modified } });
+      const { modified } = await api(`${base}/content`, { method: 'PUT', body: { path: file.path, content: text, modified: file.modified } });
       setFile({ ...file, content: text, modified });
       toast('File saved');
     } catch (err) {
@@ -71,10 +71,11 @@ function NameDialog({ title, label, initial = '', submitLabel, submit, onClose, 
   );
 }
 
-export function Files() {
+/** File manager. `base` is the API to talk to, `root` the name shown for its top folder and `start` the folder to open first. */
+export function Files({ base, root, start = '/', title = 'Files', intro }) {
   const [params, setParams] = useSearchParams();
-  const path = params.get('path') || '/srv/www';
-  const { data, error, reload } = useApi(`/files?${q(path)}`);
+  const path = params.get('path') || start;
+  const { data, error, reload } = useApi(`${base}?${q(path)}`);
   const [dialog, setDialog] = useState(null);
   const [uploading, setUploading] = useState('');
   const picker = useRef(null);
@@ -89,7 +90,7 @@ export function Files() {
   const upload = async (files) => {
     for (const [i, file] of [...files].entries()) {
       setUploading(`Uploading ${file.name} (${i + 1} of ${files.length})…`);
-      const url = `/files/upload?${q(join(data.path, file.name))}`;
+      const url = `${base}/upload?${q(join(data.path, file.name))}`;
       try {
         await api(url, { method: 'PUT', raw: file });
       } catch (err) {
@@ -103,7 +104,7 @@ export function Files() {
   };
   const parts = (data?.path || path).split('/').filter(Boolean);
   return (
-    <Page title="File Manager" intro="Browse and edit files on the server. Files you add to a website folder belong to that website." actions={data && <>
+    <Page title={title} intro={intro} actions={data && <>
       <Button variant="secondary" icon={FolderPlus} onClick={() => setDialog({ type: 'folder' })}>New folder</Button>
       <Button variant="secondary" icon={FilePlus} onClick={() => setDialog({ type: 'file' })}>New file</Button>
       <Button icon={Upload} busy={!!uploading} onClick={() => picker.current.click()}>Upload</Button>
@@ -111,7 +112,7 @@ export function Files() {
     </>}>
       <Card flush>
         <nav aria-label="Folder path" className="flex flex-wrap items-center gap-x-1 border-b border-line px-5 py-3 text-sm">
-          <button type="button" className="font-medium text-brand" onClick={() => go('/')}>Server</button>
+          <button type="button" className="font-medium text-brand" onClick={() => go('/')}>{root}</button>
           {parts.map((p, i) => <span key={i} className="flex items-center gap-1"><span className="text-muted">/</span><button type="button" className={`font-medium ${i === parts.length - 1 ? 'text-ink' : 'text-brand'}`} onClick={() => go(`/${parts.slice(0, i + 1).join('/')}`)}>{p}</button></span>)}
           {uploading && <span className="ml-auto text-muted" role="status">{uploading}</span>}
         </nav>
@@ -127,7 +128,7 @@ export function Files() {
                   <td className="td whitespace-nowrap text-muted tabular-nums">{f.directory ? '' : bytes(f.size)}</td><td className="td whitespace-nowrap text-muted">{dateTime(f.modified)}</td><td className="td font-mono text-sm text-muted">{f.mode}</td>
                   <td className="td py-1"><div className="flex justify-end">
                     {ARCHIVE.test(f.name) && f.regular && <Button small variant="secondary" className="mr-1 self-center" onClick={() => setDialog({ type: 'extract', f, full })}>Unpack</Button>}
-                    {f.regular && <a href={`/api/files/download?${q(full)}`} download aria-label={`Download ${f.name}`} title="Download" className="grid size-9 place-items-center rounded-lg text-muted hover:bg-canvas hover:text-ink"><Download size={17} /></a>}
+                    {f.regular && <a href={`/api${base}/download?${q(full)}`} download aria-label={`Download ${f.name}`} title="Download" className="grid size-9 place-items-center rounded-lg text-muted hover:bg-canvas hover:text-ink"><Download size={17} /></a>}
                     <IconButton icon={Pencil} label={`Rename ${f.name}`} onClick={() => setDialog({ type: 'rename', f, full })} />
                     <IconButton icon={KeyRound} label={`Permissions of ${f.name}`} onClick={() => setDialog({ type: 'mode', f, full })} />
                     <IconButton icon={Trash2} label={`Delete ${f.name}`} onClick={() => setDialog({ type: 'delete', f, full })} />
@@ -138,14 +139,16 @@ export function Files() {
           </Table>
         </>}
       </Card>
-      {dialog?.type === 'edit' && <Editor path={dialog.full} onClose={() => done()} />}
-      {dialog?.type === 'folder' && <NameDialog title="New folder" label="Name" pattern="[^\/]+" submitLabel="Create folder" onClose={close} submit={async (n) => { await post('/files/folder', { path: join(data.path, n) }); await done(); }} />}
-      {dialog?.type === 'file' && <NameDialog title="New file" label="Name" pattern="[^\/]+" submitLabel="Create file" onClose={close} submit={async (n) => { await api('/files/content', { method: 'PUT', body: { path: join(data.path, n), content: '', create: true } }); await reload(); setDialog({ type: 'edit', full: join(data.path, n) }); }} />}
-      {dialog?.type === 'rename' && <NameDialog title={`Rename ${dialog.f.name}`} label="New name or full path" initial={dialog.f.name} hint="Enter a full path to move it to another folder." submitLabel="Rename" onClose={close} submit={async (n) => { await post('/files/rename', { from: dialog.full, to: n.startsWith('/') ? n : join(data.path, n) }); await done('Renamed'); }} />}
-      {dialog?.type === 'mode' && <NameDialog title={`Permissions of ${dialog.f.name}`} label="Mode" initial={dialog.f.mode} pattern="[0-7]{3,4}" hint="For example 640 for files or 750 for folders." submitLabel="Save" onClose={close} submit={async (mode) => { await post('/files/permissions', { path: dialog.full, mode }); await done('Permissions changed'); }} />}
-      {dialog?.type === 'extract' && <Confirm danger={false} title={`Unpack ${dialog.f.name}?`} label="Unpack" onClose={close} action={async () => { await post('/files/extract', { path: dialog.full }); await done('Archive unpacked'); }}>Files with the same name in this folder are replaced.</Confirm>}
+      {dialog?.type === 'edit' && <Editor base={base} path={dialog.full} onClose={() => done()} />}
+      {dialog?.type === 'folder' && <NameDialog title="New folder" label="Name" pattern="[^\/]+" submitLabel="Create folder" onClose={close} submit={async (n) => { await post(`${base}/folder`, { path: join(data.path, n) }); await done(); }} />}
+      {dialog?.type === 'file' && <NameDialog title="New file" label="Name" pattern="[^\/]+" submitLabel="Create file" onClose={close} submit={async (n) => { await api(`${base}/content`, { method: 'PUT', body: { path: join(data.path, n), content: '', create: true } }); await reload(); setDialog({ type: 'edit', full: join(data.path, n) }); }} />}
+      {dialog?.type === 'rename' && <NameDialog title={`Rename ${dialog.f.name}`} label="New name or full path" initial={dialog.f.name} hint="Enter a full path to move it to another folder." submitLabel="Rename" onClose={close} submit={async (n) => { await post(`${base}/rename`, { from: dialog.full, to: n.startsWith('/') ? n : join(data.path, n) }); await done('Renamed'); }} />}
+      {dialog?.type === 'mode' && <NameDialog title={`Permissions of ${dialog.f.name}`} label="Mode" initial={dialog.f.mode} pattern="[0-7]{3,4}" hint="For example 640 for files or 750 for folders." submitLabel="Save" onClose={close} submit={async (mode) => { await post(`${base}/permissions`, { path: dialog.full, mode }); await done('Permissions changed'); }} />}
+      {dialog?.type === 'extract' && <Confirm danger={false} title={`Unpack ${dialog.f.name}?`} label="Unpack" onClose={close} action={async () => { await post(`${base}/extract`, { path: dialog.full }); await done('Archive unpacked'); }}>Files with the same name in this folder are replaced.</Confirm>}
       {dialog?.type === 'overwrite' && <Confirm title={`Replace ${dialog.file.name}?`} label="Replace file" onClose={close} action={async () => { await api(`${dialog.url}&overwrite=true`, { method: 'PUT', raw: dialog.file }); await done('File replaced'); }}>A file with this name already exists here. Files after it were not uploaded.</Confirm>}
-      {dialog?.type === 'delete' && <Confirm title={`Delete ${dialog.f.name}?`} label="Delete" onClose={close} confirmText={dialog.f.directory && dialog.f.link === null ? dialog.f.name : undefined} action={async () => { await del(`/files?${q(dialog.full)}`); await done(`${dialog.f.name} was deleted`); }}>{dialog.f.directory && dialog.f.link === null ? 'The folder and everything in it is deleted for good.' : 'The file is deleted for good.'}</Confirm>}
+      {dialog?.type === 'delete' && <Confirm title={`Delete ${dialog.f.name}?`} label="Delete" onClose={close} confirmText={dialog.f.directory && dialog.f.link === null ? dialog.f.name : undefined} action={async () => { await del(`${base}?${q(dialog.full)}`); await done(`${dialog.f.name} was deleted`); }}>{dialog.f.directory && dialog.f.link === null ? 'The folder and everything in it is deleted for good.' : 'The file is deleted for good.'}</Confirm>}
     </Page>
   );
 }
+
+export const ServerFiles = () => <Files base="/files" root="Server" start="/srv/www" title="File manager" intro="Every file on this server. Files you add to a website folder belong to that website." />;

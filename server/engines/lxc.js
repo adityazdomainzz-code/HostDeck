@@ -47,7 +47,8 @@ export async function create(vps, { password, sshKeys }, progress) {
   const quota = pool.driver !== 'dir';
   await incus(['config', 'device', 'set', name, 'root', `size=${vps.disk_gb}GiB`]);
   await incus(['config', 'device', 'add', name, 'eth0', 'nic', 'nictype=bridged',
-    `parent=${config.bridge}`, 'name=eth0', `hwaddr=${vps.mac}`]);
+    `parent=${config.bridge}`, 'name=eth0', `hwaddr=${vps.mac}`,
+    'security.port_isolation=true']);
   progress('Booting the container');
   await incus(['start', name], { timeout: 120_000 });
   await waitForNetwork(vps);
@@ -75,6 +76,12 @@ export async function stop(vps) {
 export async function reboot(vps) {
   await stop(vps);
   await start(vps);
+}
+
+export const resize = (vps) => incus(['config', 'set', instance(vps), `limits.cpu=${vps.vcpus}`, `limits.memory=${vps.memory_mb}MiB`]);
+export async function setPassword(vps, password) {
+  await incus(['exec', instance(vps), '--', 'chpasswd'], { input: `root:${password}\n` });
+  await incus(['exec', instance(vps), '--', 'sh', '-s', 'yes'], { input: await readFile(path.join(config.appDir, 'images/configure-ssh.sh')), timeout: 600_000 });
 }
 
 export async function destroy(vps) {

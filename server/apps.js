@@ -1,5 +1,8 @@
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { mine, ownerId } from './access.js';
+import { APP_MEMORY } from './catalog.js';
+import { assertQuota } from './quota.js';
 import { all, exec, get, insert, log, update } from './db.js';
 import { config } from './config.js';
 import { run, tryRun } from './lib/exec.js';
@@ -136,6 +139,10 @@ const escapeDollars = (value) => JSON.parse(JSON.stringify(value).replaceAll('$'
 export function composeSpec(app, spec) {
   const services = structuredClone(spec.services);
   services.web.restart = 'unless-stopped';
+  if (app.user_id) {
+    // A customer's app cannot use more memory than its plan counts for it.
+    for (const service of Object.values(services)) Object.assign(service, { mem_limit: `${APP_MEMORY[app.type] * 2}m`, cpus: 1.5, pids_limit: 512 });
+  }
   services.web.ports = [`${app.public ? '0.0.0.0' : '127.0.0.1'}:${app.port}:${spec.port}`];
   return { services: escapeDollars(services), volumes: Object.fromEntries(spec.volumes.map((v) => [v, {}])) };
 }
@@ -176,15 +183,16 @@ export function startApps() {
 }
 
 export function registerApps(app) {
-  app.get('/api/apps', async () => {
+  app.get('/api/apps', async (req) => {
     const running = await states();
     return {
       catalog: Object.entries(CATALOG).map(([id, a]) => ({
         id, name: a.name, category: a.category, description: a.description, memoryMb: a.memoryMb, options: a.options || {},
       })),
-      installed: all('SELECT * FROM apps ORDER BY id DESC').map((row) => ({
+      installed: mine(req, all('SELECT * FROM apps ORDER BY id DESC')).map((row) => ({
         ...row,
         public: !!row.public,
+        owner: row.user_id ? get('SELECT username FROM users WHERE id = ?', row.user_id)?.username : null,
         name: CATALOG[row.type].name,
         credentials: JSON.parse(row.credentials),
         state: row.status === 'ready' ? running.get(project(row)) || 'missing' : row.status,
@@ -202,19 +210,22 @@ export function registerApps(app) {
     if (repo && !/^https:\/\/[\w.-]+\/[\w\-./~]+$/.test(repo)) throw bad('Enter the repository address as https://…');
     if (get('SELECT 1 FROM apps WHERE slug = ?', slug)) throw conflict(`An app named ${slug} already exists`);
     if (!domain && !config.publicIp) throw bad('Enter a domain: the public address of this server is not known');
-    if (domain) assertDomainFree(domain);
+    const owner = ownerId(req);
+    if (owner && !domain) throw bad('Enter a domain for this app');
+    if (domain) assertDomainFree(domain, owner);
     const port = await freePort(config.appPorts, new Set(all('SELECT port FROM apps').map((r) => r.port)));
     const url = domain ? `https://${domain}` : `http://${config.publicIp}:${port}`;
-    const row = { slug, type, port, public: domain ? 0 : 1, url };
+    const row = { user_id: owner, slug, type, port, public: domain ? 0 : 1, url };
     const spec = CATALOG[type].build({ url, repo, startCommand });
 
     await mkdir(appDir(row), { recursive: true, mode: 0o700 });
     await writeFile(composeFile(row), JSON.stringify(composeSpec(row, spec), null, 2), { mode: 0o600 });
     await chmod(composeFile(row), 0o600);
+    assertQuota(owner, { apps: 1, memoryMb: APP_MEMORY[type] });
     const id = insert('apps', { ...row, credentials: JSON.stringify(spec.credentials), created: Date.now() });
     if (domain) {
       try {
-        await createSite(domain, { type: 'proxy', target: `127.0.0.1:${port}`, www: false }, { app_id: id });
+        await createSite(domain, { type: 'proxy', target: `127.0.0.1:${port}`, www: false }, { app_id: id, user_id: owner });
       } catch (err) {
         exec('DELETE FROM apps WHERE id = ?', id);
         await rm(appDir(row), { recursive: true, force: true });

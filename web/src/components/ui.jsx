@@ -12,7 +12,7 @@ const BUTTON = {
 export function Button({ variant = 'primary', icon: Icon, busy, small, children, className, ...props }) {
   return (
     <button type="button" {...props} disabled={props.disabled || busy}
-      className={cx('inline-flex items-center justify-center gap-2 rounded-lg font-medium whitespace-nowrap transition-colors disabled:opacity-50',
+      className={cx('inline-flex items-center justify-center gap-2 rounded-lg font-medium whitespace-nowrap transition active:scale-[.97] disabled:opacity-50',
         small ? 'min-h-8 px-3 py-1 text-sm' : 'min-h-10 px-4 py-2', BUTTON[variant], className)}>
       {busy ? <LoaderCircle size={16} className="animate-spin" aria-hidden /> : Icon && <Icon size={16} aria-hidden />}
       {children}
@@ -31,7 +31,7 @@ export function IconButton({ icon: Icon, label, className, ...props }) {
 export function Page({ title, intro, actions, children }) {
   useEffect(() => { document.title = `${title} · HostDeck`; }, [title]);
   return (
-    <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-8 sm:py-8">
+    <div className="page-in mx-auto w-full max-w-6xl px-4 py-6 sm:px-8 sm:py-8">
       <header className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
           <h1 className="text-2xl font-bold break-words">{title}</h1>
@@ -75,15 +75,15 @@ export const Badge = ({ tone = 'neutral', children }) => (
 const STATES = {
   running: ['good', 'Running'], stopped: ['neutral', 'Stopped'], exited: ['neutral', 'Stopped'],
   provisioning: ['brand', 'Creating'], installing: ['brand', 'Installing'], deleting: ['warn', 'Deleting'],
-  error: ['bad', 'Failed'], missing: ['bad', 'Missing'], ready: ['good', 'Ready'], restarting: ['warn', 'Restarting'],
+  error: ['bad', 'Failed'], missing: ['bad', 'Missing'], ready: ['good', 'Ready'], restarting: ['warn', 'Restarting'], starting: ['brand', 'Starting'], blocked: ['bad', 'Blocked'],
 };
 export function State({ value }) {
   const [tone, label] = STATES[value] || ['neutral', 'Checking'];
   return (
     <Badge tone={tone}>
-      {['provisioning', 'installing', 'deleting'].includes(value)
+      {['provisioning', 'installing', 'deleting', 'starting'].includes(value)
         ? <LoaderCircle size={12} className="animate-spin" aria-hidden />
-        : <span className="size-1.5 rounded-full bg-current" aria-hidden />}
+        : <span className={cx('size-1.5 rounded-full bg-current', value === 'running' && 'pulse-dot')} aria-hidden />}
       {label}
     </Badge>
   );
@@ -138,17 +138,32 @@ export function Tabs({ tabs, value, onChange }) {
     </div>
   );
 }
-export function Meter({ label, value, max, text }) {
+export function Meter({ label, value, max, text, calm }) {
   const share = max ? Math.min(100, (value / max) * 100) : 0;
   return (
     <div>
       <div className="mb-1.5 flex justify-between gap-2 text-[13px]"><span className="text-muted">{label}</span><span className="font-medium tabular-nums">{text}</span></div>
       <div className="h-1.5 overflow-hidden rounded-full bg-brand-soft" role="meter" aria-label={label} aria-valuenow={Math.round(share)} aria-valuemin={0} aria-valuemax={100}>
-        <div className={cx('h-full rounded-full transition-[width]', share > 90 ? 'bg-bad' : 'bg-brand')} style={{ width: `${share}%` }} />
+        <div className={cx('h-full rounded-full transition-[width] duration-700', share > 90 && !calm ? 'bg-bad' : 'bg-brand')} style={{ width: `${share}%` }} />
       </div>
     </div>
   );
 }
+
+/** Progress of something that is being created, with a moving bar because the length is unknown. */
+export const Working = ({ children }) => (
+  <div className="card overflow-hidden" role="status">
+    <div className="working h-1.5" />
+    <div className="flex items-center gap-3 px-5 py-4"><LoaderCircle size={18} className="animate-spin text-brand" aria-hidden />{children}…</div>
+  </div>
+);
+export const Rows = ({ rows }) => (
+  <dl className="space-y-2.5 text-sm">{rows.filter(Boolean).map(([k, v]) => <div key={k} className="flex justify-between gap-4"><dt className="shrink-0 text-muted">{k}</dt><dd className="min-w-0 text-right break-words">{v}</dd></div>)}</dl>
+);
+/** A setting with a title, an explanation and a control on the right. */
+export const Setting = ({ title, text, children }) => (
+  <div className="flex items-center justify-between gap-4 border-t border-line py-4 first:border-0 first:pt-0 last:pb-0"><div><div className="font-medium">{title}</div><p className="text-[13px] text-muted">{text}</p></div>{children}</div>
+);
 
 /** Built on <dialog>, which traps focus and closes with Escape by itself. */
 export function Modal({ title, children, onClose, wide, footer, onSubmit }) {

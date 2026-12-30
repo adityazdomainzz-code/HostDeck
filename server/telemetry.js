@@ -78,6 +78,6 @@ export function registerTelemetry(app) {
     cpuModel: os.cpus()[0]?.model,
     kernel: os.release(),
     version: config.version,
-    counts: { vps: count('vps'), sites: count('sites'), apps: count('apps'), databases: count('databases') },
+    counts: { vps: count('vps'), sites: count('sites'), apps: count('apps'), databases: count('databases'), minecraft: count('minecraft'), users: get("SELECT COUNT(*) AS n FROM users WHERE role = 'customer'").n },
   }));
 }

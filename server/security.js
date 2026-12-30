@@ -1,6 +1,7 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { mine, ownerId } from './access.js';
 import { all, exec, get, insert, log, update } from './db.js';
 import { config } from './config.js';
 import { run } from './lib/exec.js';
@@ -118,12 +119,13 @@ const syncHostKeys = () => hostKeys(async () => {
   await chmod(file, 0o600);
 });
 
-async function addKey(name, publicKey) {
+async function addKey(name, publicKey, owner) {
   if (!KEY.test(publicKey)) throw bad('Paste a public key, starting with ssh-ed25519, ssh-rsa or ecdsa-…');
   const line = await run('ssh-keygen', ['-l', '-f', '-'], { input: `${publicKey}\n` }).catch(() => { throw bad('This is not a valid public key'); });
+  if (owner && get('SELECT COUNT(*) AS n FROM ssh_keys WHERE user_id = ?', owner).n >= 20) throw conflict('You can store up to 20 keys');
   if (get('SELECT 1 FROM ssh_keys WHERE name = ?', name)) throw conflict('A key with this name exists');
   if (get('SELECT 1 FROM ssh_keys WHERE public_key = ?', publicKey)) throw conflict('This key is already in the vault');
-  const id = insert('ssh_keys', { name, public_key: publicKey, fingerprint: line.split(' ')[1], created: Date.now() });
+  const id = insert('ssh_keys', { user_id: owner, name, public_key: publicKey, fingerprint: line.split(' ')[1], created: Date.now() });
   log(`SSH key added: ${name}`);
   return get('SELECT * FROM ssh_keys WHERE id = ?', id);
 }
@@ -134,18 +136,18 @@ function getKey(id) {
 }
 
 function registerKeys(app) {
-  app.get('/api/ssh-keys', async () => all('SELECT * FROM ssh_keys ORDER BY name').map((k) => ({ ...k, on_host: !!k.on_host })));
+  app.get('/api/ssh-keys', async (req) => mine(req, all('SELECT * FROM ssh_keys ORDER BY name')).map((k) => ({ ...k, on_host: !!k.on_host })));
 
   app.post('/api/ssh-keys', {
     schema: { body: body(['name', 'publicKey'], { name: S.label, publicKey: { type: 'string', maxLength: 8192 } }) },
-  }, async (req) => addKey(req.body.name, req.body.publicKey.trim()));
+  }, async (req) => addKey(req.body.name, req.body.publicKey.trim(), ownerId(req)));
 
   app.post('/api/ssh-keys/generate', { schema: { body: body(['name'], { name: S.label }) } }, async (req) => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'hostdeck-key-'));
     try {
       const file = path.join(dir, 'key');
       await run('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', req.body.name, '-f', file]);
-      const key = await addKey(req.body.name, (await readFile(`${file}.pub`, 'utf8')).trim());
+      const key = await addKey(req.body.name, (await readFile(`${file}.pub`, 'utf8')).trim(), ownerId(req));
       // The private half goes to the browser once and is never stored on the server.
       return { ...key, privateKey: await readFile(file, 'utf8') };
     } finally {

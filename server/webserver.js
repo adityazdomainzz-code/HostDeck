@@ -3,6 +3,7 @@ import { chmod, chown, mkdir, readFile, readdir, rename, rm, stat, writeFile } f
 import path from 'node:path';
 import { all, getSetting } from './db.js';
 import { config } from './config.js';
+import { ensureHome, pullImage, removeHome, removeService, serviceLogs, startService } from './services.js';
 import { run, tryRun } from './lib/exec.js';
 import { createQueue } from './lib/util.js';
 
@@ -11,6 +12,9 @@ const queue = createQueue();
 export const siteUser = (site) => `hdsite${site.id}`;
 export const siteHome = (site) => path.join(config.webRoot, site.domain);
 export const siteRoot = (site) => path.join(siteHome(site), site.type === 'node' ? 'app' : 'public');
+/** Customer websites run in containers; the administrator's own sites run directly on the server. */
+export const inContainer = (site) => !!site.user_id && ['static', 'php', 'node'].includes(site.type);
+const container = (site) => `hdsite-${site.id}`;
 const poolSocket = (site) => `/run/php/hostdeck-${site.id}.sock`;
 const nodeUnit = (site) => `hostdeck-site-${site.id}.service`;
 
@@ -28,6 +32,14 @@ function tlsLine(ssl, email) {
   return ssl === 'auto' && email ? `  tls ${email}` : null;
 }
 
+const MAINTENANCE = '`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Back soon</title><body style="font-family:system-ui;display:grid;place-items:center;min-height:90vh;text-align:center"><main><h1>We will be right back</h1><p>This website is being updated. Please try again a little later.</p></main></body></html>`';
+let basicAuth = 'basicauth'; // Caddy 2.8 renamed this directive
+async function detectCaddy() {
+  const [, major, minor] = /v?(\d+)\.(\d+)/.exec(await tryRun('caddy', ['version']) || '') || [];
+  basicAuth = Number(major) > 2 || Number(minor) >= 8 ? 'basic_auth' : 'basicauth';
+}
+export const hashSitePassword = async (password) => (await run('caddy', ['hash-password'], { input: `${password}\n${password}\n` })).trim().split('\n').at(-1);
+
 /** Virtual-host config for one site. Every value has passed a strict pattern before it gets here. */
 export function siteConfig(site, email) {
   const scheme = site.ssl === 'off' ? 'http://' : '';
@@ -39,10 +51,20 @@ export function siteConfig(site, email) {
   }
   lines.push(`${scheme}${site.domain} {`, tls, '  encode zstd gzip',
     '  header {', '    X-Content-Type-Options nosniff', '    -Server', '  }');
+  const o = JSON.parse(site.options || '{}');
+  if (o.hsts && site.ssl === 'auto') lines.push('  header Strict-Transport-Security "max-age=31536000"');
+  if (o.blockedIps?.length) lines.push(`  @blocked remote_ip ${o.blockedIps.join(' ')}`, '  abort @blocked');
+  if (o.passwordHash) lines.push(`  ${basicAuth} {`, `    ${o.passwordUser} ${o.passwordHash}`, '  }');
+  if (o.maintenance) {
+    lines.push('  header Content-Type "text/html; charset=utf-8"', '  header Retry-After 3600', `  respond ${MAINTENANCE} 503`);
+  }
   for (const r of JSON.parse(site.redirects)) lines.push(`  redir ${r.from} ${r.to} ${r.code}`);
-  if (site.type === 'static' || site.type === 'php') {
+  if (inContainer(site)) {
+    lines.push(`  reverse_proxy 127.0.0.1:${site.port}`);
+  } else if (site.type === 'static' || site.type === 'php') {
     lines.push(`  root * ${siteRoot(site)}`, '  @private path */.git* */.env* */.ht*', '  error @private 404');
     if (site.type === 'php') lines.push(`  php_fastcgi unix/${poolSocket(site)}`);
+    if (o.spa && site.type === 'static') lines.push('  try_files {path} {path}/ /index.html');
     lines.push('  file_server');
   } else if (site.type === 'node') {
     lines.push(`  reverse_proxy 127.0.0.1:${site.port}`);
@@ -65,6 +87,7 @@ const exists = (file) => stat(file).then(() => true, () => false);
 /** Writes all site files, checks them with Caddy, and puts the old files back if Caddy rejects them. */
 export const applyCaddy = () => queue(async () => {
   const email = getSetting('acmeEmail', '');
+  await detectCaddy();
   const next = `${config.caddyDir}.next`;
   const old = `${config.caddyDir}.old`;
   await rm(next, { recursive: true, force: true });
@@ -153,6 +176,7 @@ export async function prepareFiles(site) {
 
 export function phpPool(site) {
   const user = siteUser(site);
+  const o = JSON.parse(site.options || '{}');
   return `; ${site.domain} - written by HostDeck
 [hostdeck-${site.id}]
 user = ${user}
@@ -166,9 +190,10 @@ pm.max_children = 10
 pm.process_idle_timeout = 30s
 pm.max_requests = 500
 php_admin_value[open_basedir] = ${siteHome(site)}:/tmp:${config.sqliteDir}
-php_admin_value[upload_max_filesize] = 128M
-php_admin_value[post_max_size] = 128M
-php_admin_value[memory_limit] = 256M
+php_admin_value[upload_max_filesize] = ${o.uploadMb || 128}M
+php_admin_value[post_max_size] = ${o.uploadMb || 128}M
+php_admin_value[memory_limit] = ${o.phpMemory || 256}M
+php_admin_flag[display_errors] = ${o.phpErrors ? 'on' : 'off'}
 `;
 }
 
@@ -240,8 +265,49 @@ async function removeNodeService(site) {
   await tryRun('systemctl', ['daemon-reload']);
 }
 
+const WEB_IMAGE = 'hostdeck/web:1';
+const NODE_IMAGE = 'node:24-bookworm';
+
+async function applyContainer(site) {
+  await removeService(container(site));
+  if (!inContainer(site)) return;
+  const ids = await ensureHome(siteUser(site), siteRoot(site));
+  if (ids.isNew) {
+    const files = { static: [STARTER.static], php: [STARTER.php], node: [STARTER.node, ['package.json', () => `${JSON.stringify({ name: 'site', private: true, type: 'module', scripts: { start: 'node server.js' } }, null, 2)}\n`]] }[site.type];
+    // The folder is brand new and nothing of the customer runs yet, so root can place the first files safely.
+    for (const [name, content] of files) {
+      const file = path.join(siteRoot(site), name);
+      await writeFile(file, content(site.domain), { flag: 'wx', mode: 0o640 });
+      await chown(file, ids.uid, ids.gid);
+    }
+  }
+  const o = JSON.parse(site.options || '{}');
+  const common = { name: container(site), ids, cpus: 1, publish: [`127.0.0.1:${site.port}:8080`] };
+  const mounts = ['type=bind,src=/run/mysqld,dst=/run/mysqld'];
+  if (site.type === 'node') {
+    await pullImage(NODE_IMAGE);
+    await startService({
+      ...common, image: NODE_IMAGE, memoryMb: 768, workdir: '/site',
+      mounts: [`type=bind,src=${siteRoot(site)},dst=/site`, ...mounts],
+      env: { NODE_ENV: 'production', HOST: '0.0.0.0', PORT: 8080, HOME: '/tmp', START: site.start_command },
+      command: ['sh', '-c', '[ -d node_modules ] || [ ! -f package.json ] || npm install --no-audit --no-fund; exec sh -c "exec $START"'],
+    });
+    return;
+  }
+  if (!(await tryRun('docker', ['image', 'inspect', WEB_IMAGE]))) {
+    const dir = path.join(config.appDir, 'images');
+    await run('docker', ['build', '-q', '-t', WEB_IMAGE, '-f', path.join(dir, 'Dockerfile.web'), dir], { timeout: 900_000 });
+  }
+  const upload = `${o.uploadMb || 128}M`;
+  await startService({
+    ...common, image: WEB_IMAGE, memoryMb: 512 + (o.phpMemory || 256), mounts: [`type=bind,src=${siteRoot(site)},dst=/site`, ...mounts],
+    env: { HD_PHP_MEMORY: `${o.phpMemory || 256}M`, HD_UPLOAD: upload, HD_PHP_ERRORS: o.phpErrors ? 'On' : 'Off' },
+  });
+}
+
 /** Brings users, files and runtimes in line with the site's settings. */
 export async function applyRuntime(site) {
+  if (site.user_id) return applyContainer(site);
   if (['static', 'php', 'node'].includes(site.type)) await prepareFiles(site);
   if (site.type === 'php') await writePool(site, site.php_version);
   await removePools(site, site.type === 'php' ? site.php_version : null);
@@ -249,6 +315,12 @@ export async function applyRuntime(site) {
   else await removeNodeService(site);
 }
 export async function removeRuntime(site, { deleteFiles }) {
+  if (site.user_id) {
+    await removeService(container(site));
+    // Always deleted: the next customer who adds this domain must not find somebody else's files.
+    await removeHome(siteUser(site), siteHome(site));
+    return;
+  }
   await removePools(site, null);
   await removeNodeService(site);
   if (deleteFiles) {
@@ -257,11 +329,14 @@ export async function removeRuntime(site, { deleteFiles }) {
   }
 }
 
-export const nodeLogs = async (site) =>
-  (await tryRun('journalctl', ['-u', nodeUnit(site), '-n', '200', '--no-pager', '-o', 'short-iso'])) || '';
-export const nodeActive = async (site) =>
-  (await tryRun('systemctl', ['is-active', nodeUnit(site)])) !== null;
-export const restartNode = (site) => run('systemctl', ['restart', nodeUnit(site)]);
-export const installPackages = (site) => run('runuser', ['-u', siteUser(site), '--', 'env',
+export const nodeLogs = async (site) => (inContainer(site) ? serviceLogs(container(site)) :
+  (await tryRun('journalctl', ['-u', nodeUnit(site), '-n', '200', '--no-pager', '-o', 'short-iso'])) || '');
+export const nodeActive = async (site) => (inContainer(site)
+  ? (await tryRun('docker', ['inspect', '-f', '{{.State.Running}}{{.State.Restarting}}', container(site)]))?.trim() === 'truefalse'
+  : (await tryRun('systemctl', ['is-active', nodeUnit(site)])) !== null);
+export const restartNode = (site) => (inContainer(site) ? run('docker', ['restart', '-t', '10', container(site)]) : run('systemctl', ['restart', nodeUnit(site)]));
+export const installPackages = (site) => (inContainer(site)
+  ? run('docker', ['exec', container(site), 'npm', 'install', '--no-audit', '--no-fund'], { timeout: 600_000 })
+  : run('runuser', ['-u', siteUser(site), '--', 'env',
   `HOME=${siteHome(site)}`, `PATH=${path.dirname(process.execPath)}:/usr/bin:/bin`, 'npm', 'install', '--no-audit', '--no-fund'],
-{ cwd: siteRoot(site), timeout: 600_000 });
+{ cwd: siteRoot(site), timeout: 600_000 }));

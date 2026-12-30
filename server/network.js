@@ -24,10 +24,11 @@ export function allocateAddress(engine) {
   throw conflict('The private network has no free addresses left');
 }
 
-const reserved = () => new Set([22, 80, 443, config.port]);
+const reserved = () => new Set([22, 80, 443, config.port, ...['SELECT port FROM apps', 'SELECT port FROM minecraft', 'SELECT port FROM sites WHERE port IS NOT NULL']
+  .flatMap((sql) => all(sql).map((r) => r.port))]);
 const usedPorts = () => new Set(all('SELECT host_port FROM forwards').map((r) => r.host_port));
 
-export async function addForward(vpsId, { proto, hostPort, guestPort, note = '' }) {
+export async function addForward(vpsId, { proto, hostPort, guestPort, note = '', range = config.sshPorts }) {
   if (hostPort) {
     if (reserved().has(hostPort)) throw bad(`Port ${hostPort} is used by the server itself`);
     if (get('SELECT 1 FROM forwards WHERE proto = ? AND host_port = ?', proto, hostPort)) {
@@ -35,17 +36,25 @@ export async function addForward(vpsId, { proto, hostPort, guestPort, note = '' 
     }
     if (proto === 'tcp' && await portInUse(hostPort)) throw conflict(`Port ${hostPort} is in use on the server`);
   } else {
-    hostPort = await freePort(config.sshPorts, usedPorts());
+    hostPort = await freePort(range, usedPorts());
   }
   insert('forwards', { vps_id: vpsId, proto, host_port: hostPort, guest_port: guestPort, note });
   return hostPort;
 }
+
+/** Guests reach the internet, but not other private networks: app databases, the provider's LAN or its metadata service. */
+const keepPrivate = (br) => [
+  ...['udp', 'tcp'].map((proto) => `-A HOSTDECK-FWD -i ${br} -p ${proto} --dport 53 -j ACCEPT`),
+  ...['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16'].map((net) => `-A HOSTDECK-FWD -i ${br} -d ${net} -j DROP`),
+];
 
 /** iptables-restore input. Only our own chains are listed, so other rules stay untouched. */
 export function buildRules(forwards) {
   const dnat = forwards.map((f) =>
     `-A HOSTDECK-DNAT -p ${f.proto} --dport ${f.host_port} -j DNAT --to-destination ${f.ip}:${f.guest_port}`);
   const forward = [bridge, dockerBridge].flatMap((br) => [
+    `-A HOSTDECK-FWD -i ${br} -m conntrack --ctstate ESTABLISHED,RELATED,DNAT -j ACCEPT`,
+    ...keepPrivate(br),
     `-A HOSTDECK-FWD -i ${br} -j ACCEPT`,
     `-A HOSTDECK-FWD -o ${br} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT`,
     `-A HOSTDECK-FWD -o ${br} -m conntrack --ctstate DNAT -j ACCEPT`,
@@ -64,6 +73,8 @@ export function buildRules(forwards) {
     ':HOSTDECK-FWD - [0:0]',
     ':HOSTDECK-IN - [0:0]',
     ...forward,
+    `-A HOSTDECK-FWD -i ${config.serviceBridge} -m conntrack --ctstate ESTABLISHED,RELATED,DNAT -j RETURN`,
+    ...keepPrivate(config.serviceBridge),
     `-A HOSTDECK-IN -i ${bridge} -p udp -m multiport --dports 53,67 -j ACCEPT`,
     `-A HOSTDECK-IN -i ${bridge} -p tcp --dport 53 -j ACCEPT`,
     'COMMIT',

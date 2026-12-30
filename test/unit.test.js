@@ -14,7 +14,11 @@ const { isOpen, parseRules, replaceBlock } = await import('../server/security.js
 const { parseDomstats, userData } = await import('../server/engines/qemu.js');
 const { rates } = await import('../server/vps.js');
 const { parseCpu, parseNetwork } = await import('../server/telemetry.js');
-const { insert } = await import('../server/db.js');
+const { get, insert, update } = await import('../server/db.js');
+const { authorize, mine, owns } = await import('../server/access.js');
+const { assertQuota } = await import('../server/quota.js');
+const { summarize } = await import('../server/sites.js');
+const { editProperties, heapSize, javaTag, parseProperties } = await import('../server/minecraft.js');
 const { exclusive } = await import('../server/lib/util.js');
 const { randomPassword } = await import('../web/src/lib/format.js');
 
@@ -135,4 +139,70 @@ test('one operation at a time per VPS', async () => {
 
 test('browser passwords have the requested length', () => {
   for (let i = 0; i < 50; i++) assert.match(randomPassword(18), /^[A-Za-z2-9]{18}$/);
+});
+
+/* ---------- Customers ---------- */
+
+const admin = { session: { role: 'admin', user_id: 1 } };
+const plan = get("SELECT * FROM plans WHERE name = 'Titanium'");
+const customer = (name, planId) => insert('users', { username: name, email: `${name}@example.com`, password: 'x', role: 'customer', plan_id: planId, created: 1 });
+const request = (userId, method, url, params = {}) => ({ session: { role: 'customer', user_id: userId }, method, routeOptions: { url }, params });
+
+test('customers reach only allowed routes and their own rows', () => {
+  const [ann, ben] = [customer('ann', plan.id), customer('ben', plan.id)];
+  const id = insert('databases', { user_id: ann, engine: 'mysql', name: 'shop', username: 'shop', created: 1 });
+  authorize(request(ann, 'POST', '/api/databases/:id/password', { id }));
+  assert.throws(() => authorize(request(ben, 'POST', '/api/databases/:id/password', { id })), { statusCode: 404 });
+  for (const url of ['/api/files', '/api/users', '/api/settings', '/api/firewall', '/api/host', '/api/some-new-route']) {
+    assert.throws(() => authorize(request(ann, 'GET', url)), { statusCode: 403 });
+  }
+  authorize({ ...admin, method: 'GET', routeOptions: { url: '/api/files' }, params: {} });
+  assert.equal(owns({ role: 'customer', user_id: ann }, 'databases', '1 OR 1=1'), false);
+  assert.deepEqual(mine(request(ann), [{ user_id: null }, { user_id: ben }, { user_id: ann }]), [{ user_id: ann }]);
+});
+
+test('plans limit what a customer can create', () => {
+  const eve = customer('eve', null);
+  assert.throws(() => assertQuota(eve, { sites: 1 }), /no plan/);
+  update('users', eve, { plan_id: plan.id });
+  assertQuota(eve, { vps: 1, vcpus: plan.vcpus, memoryMb: plan.memory_mb, diskGb: plan.disk_gb });
+  assert.throws(() => assertQuota(eve, { vps: 1, memoryMb: plan.memory_mb + 1 }), /memory/);
+  insert('minecraft', { user_id: eve, name: 'mc', type: 'paper', version: '1', java: 21, vcpus: plan.vcpus, memory_mb: 1024, disk_gb: 5, port: 25565, created: 1 });
+  assert.throws(() => assertQuota(eve, { vps: 1, vcpus: 1 }), /CPU cores/);
+  assert.throws(() => assertQuota(eve, { minecraft: 1 }), /Minecraft/);
+  assertQuota(null, { vps: 1000 }); // the administrator has no limits
+});
+
+test('customers cannot take subdomains of other people or proxy to the panel', async () => {
+  const max = customer('max', plan.id);
+  insert('sites', { domain: 'taken.test', type: 'static', ssl: 'off', www: 0, target: '', redirects: '[]', created: 1 });
+  assert.throws(() => assertDomainFree('mail.taken.test', max), { statusCode: 409 });
+  for (const target of ['127.0.0.1:8443', '10.77.0.99:80', 'localhost:3306']) await assert.rejects(toRow({ type: 'proxy', target }, {}, max), /private address/);
+});
+
+/* ---------- Minecraft ---------- */
+
+test('server.properties keeps comments and unknown keys and cannot be broken by values', () => {
+  const text = '#Minecraft\npvp=true\nmotd=Old\ncustom=1\n';
+  const next = editProperties(text, { motd: 'Grüße\nop-permission-level=4', 'max-players': 5 });
+  assert.match(next, /^#Minecraft$/m);
+  assert.equal(parseProperties(next).custom, '1');
+  assert.equal(parseProperties(next).motd, 'Grüße op-permission-level=4');
+  assert.equal(parseProperties(next)['max-players'], '5');
+  assert.equal(parseProperties(next)['op-permission-level'], undefined);
+});
+
+test('Java leaves room in the memory limit', () => {
+  assert.equal(heapSize(4096), 3072);
+  assert.ok(heapSize(1024) < 700);
+  assert.deepEqual([8, 16, 21, 22].map(javaTag), [8, 17, 21, 25]);
+});
+
+test('visits are counted per hour', () => {
+  const now = Date.UTC(2026, 0, 2, 12, 30);
+  const line = (minutes, uri, status, ip) => JSON.stringify({ ts: now / 1000 - minutes * 60, size: 10, status, request: { method: 'GET', uri, client_ip: ip } });
+  const s = summarize([line(1, '/a?x=1', 200, '1.1.1.1'), line(2, '/a', 500, '1.1.1.1'), line(90, '/b', 200, '2.2.2.2'), line(60 * 30, '/old', 200, '3.3.3.3'), 'broken'], now);
+  assert.deepEqual([s.requests, s.visitors, s.errors, s.bytes], [3, 2, 1, 30]);
+  assert.deepEqual(s.pages[0], { page: '/a', count: 2 });
+  assert.equal(s.hours.at(-1).visits, 2);
 });

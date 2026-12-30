@@ -8,6 +8,7 @@
   --color-ink: #1d1e30;
   --color-muted: #5f6178;
   --color-line: #e2e3f2;
+  --color-night: #0f0826;
   --color-brand: #673de6;
   --color-brand-dark: #5025d1;
   --color-brand-soft: #ebe4ff;
@@ -20,7 +21,7 @@
 }
 
 @layer base {
-  html { background: var(--color-canvas); color: var(--color-ink); }
+  html { scroll-behavior: smooth; background: var(--color-canvas); color: var(--color-ink); }
   body { font-family: var(--font-sans); font-size: 15px; line-height: 1.5; }
   button:not(:disabled), select, summary { cursor: pointer; }
   :focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
@@ -34,9 +35,44 @@
   .card { @apply rounded-2xl border border-line bg-white; }
   .th { @apply px-4 py-3 text-left text-[13px] font-medium text-muted whitespace-nowrap; }
   .td { @apply border-t border-line px-4 py-3 align-middle; }
+  .grid > * { min-width: 0; } /* wide tables scroll inside their card instead of widening the page */
+  .cta { @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-2xl bg-brand font-semibold text-white transition hover:bg-[#7a52f0] active:scale-[.97]; box-shadow: 0 12px 40px -10px rgb(122 82 240 / .9); }
+  .metal-0 { background: linear-gradient(100deg, #a9adb8, #d3d6dd 45%, #b2b6c1); color: #1f1b2e; }
+  .metal-1 { background: linear-gradient(100deg, #dfe3ec, #fbfcff 45%, #e3e7f0); color: #1f1b2e; }
+  .metal-2 { background: linear-gradient(100deg, #4a22c4, #7a52f0 45%, #5429d6); color: #fff; }
+  .metal-3 { background: linear-gradient(100deg, #2b3a55, #526685 45%, #31425f); color: #fff; }
+}
+
+/* Motion: pages rise in once, lists follow item by item, and things that run have a pulse. */
+@keyframes rise { from { opacity: 0; transform: translateY(14px); } }
+@keyframes slide-in { from { opacity: 0; transform: translateX(-16px); } }
+@keyframes pop { from { opacity: 0; transform: translateY(10px) scale(.97); } }
+@keyframes ping-out { to { transform: scale(2.8); opacity: 0; } }
+@keyframes shine { to { translate: 260% 0; } }
+@keyframes stripes { to { background-position: 28px 0; } }
+.page-in { animation: rise .42s cubic-bezier(.2, .8, .2, 1) backwards; }
+.menu-in { animation: slide-in .32s cubic-bezier(.2, .8, .2, 1) backwards; }
+.stagger > * { animation: rise .5s cubic-bezier(.2, .8, .2, 1) backwards; animation-delay: calc(min(sibling-index(), 10) * 45ms); }
+dialog[open] { animation: pop .26s cubic-bezier(.2, .8, .2, 1); }
+.pulse-dot { position: relative; }
+.pulse-dot::after { content: ''; position: absolute; inset: 0; border-radius: 99px; background: currentColor; animation: ping-out 1.8s ease-out infinite; }
+.lift { transition: transform .25s cubic-bezier(.2, .8, .2, 1), box-shadow .25s, border-color .2s; }
+.lift:hover { transform: translateY(-4px); box-shadow: 0 18px 40px -18px rgb(80 37 209 / .38); }
+.metal { position: relative; overflow: hidden; }
+.metal::after { content: ''; position: absolute; inset: 0 auto 0 -60%; width: 45%; background: linear-gradient(100deg, transparent, rgb(255 255 255 / .6), transparent); }
+.lift:hover .metal::after { animation: shine .9s ease-out; }
+.working { background: repeating-linear-gradient(-45deg, var(--color-brand) 0 10px, #8662f0 10px 20px); background-size: 28px 28px; animation: stripes .8s linear infinite; }
+/* Parts of the homepage move with the scroll position where the browser supports it. */
+@supports (animation-timeline: view()) {
+  @keyframes scroll-up { from { opacity: 0; transform: translateY(60px); } }
+  @keyframes tilt-up { from { opacity: .3; transform: perspective(1400px) rotateX(24deg) scale(.9); } }
+  .scroll-up { animation: scroll-up linear both; animation-timeline: view(); animation-range: entry 0% entry 90%; }
+  .tilt-up { animation: tilt-up linear both; animation-timeline: view(); animation-range: entry 0% cover 45%; transform-origin: center bottom; }
 }
 @media (prefers-reduced-motion: reduce) {
-  *, ::before, ::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  *, ::before, ::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+  .scroll-up, .tilt-up { animation: none; }
+  html { scroll-behavior: auto; }
 }
 .xterm { padding: 12px; height: 100%; }
 .xterm, .xterm .xterm-viewport { background-color: var(--color-ink) !important; }

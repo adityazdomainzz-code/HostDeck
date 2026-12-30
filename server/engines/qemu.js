@@ -43,6 +43,7 @@ export function domainXml(vps, { kvm, dir }) {
       <driver name='qemu' type='raw'/><source file='${dir}/seed.iso'/><target dev='vdb' bus='virtio'/><readonly/>
     </disk>
     <interface type='bridge'>
+      <port isolated='yes'/>
       <mac address='${vps.mac}'/><source bridge='${config.bridge}'/><model type='virtio'/>
     </interface>
     <serial type='pty'><target port='0'/></serial>
@@ -130,6 +131,21 @@ export async function stop(vps) {
 export async function reboot(vps) {
   await stop(vps);
   await start(vps);
+}
+
+/** Virtual hardware can only change while the machine is off. */
+export async function resize(vps) {
+  const running = await isRunning(vps);
+  if (running) await stop(vps);
+  const name = instance(vps);
+  const kib = String(vps.memory_mb * 1024);
+  // The limit has to stay above the current value at every step, in both directions.
+  await virsh(['setvcpus', name, '1', '--config']);
+  await virsh(['setvcpus', name, String(vps.vcpus), '--maximum', '--config']);
+  await virsh(['setvcpus', name, String(vps.vcpus), '--config']);
+  await virsh(['setmaxmem', name, kib, '--config']);
+  await virsh(['setmem', name, kib, '--config']);
+  if (running) await start(vps);
 }
 
 export async function destroy(vps) {

@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Play, Plus, RotateCw, Server, Square, SquareTerminal } from 'lucide-react';
 import { Button, Card, Empty, IconButton, Loading, Meter, Notice, Page, State, cx, useAction, useToast } from '../components/ui.jsx';
-import { WebConsole } from '../components/WebConsole.jsx';
 import { post, useApi } from '../lib/api.js';
 import { bytes, megabytes, percent } from '../lib/format.js';
+import { useIsAdmin } from '../lib/session.js';
 import { CreateVps, ENGINE_INFO } from './CreateVps.jsx';
 
 export function PowerButtons({ vps, reload, labels }) {
@@ -23,18 +23,20 @@ export function PowerButtons({ vps, reload, labels }) {
     : <IconButton key={action} icon={busy === action ? RotateCw : icon} label={`${label} ${vps.name}`} className={cx(busy === action && '[&_svg]:animate-spin')} disabled={blocked} onClick={() => act(action, done)} />));
 }
 
-function VpsCard({ vps, reload, onConsole }) {
+function VpsCard({ vps, reload }) {
   const { icon: Icon, name } = ENGINE_INFO[vps.engine];
+  const navigate = useNavigate();
+  const admin = useIsAdmin();
   const { live } = vps;
   const memory = vps.memory_mb * 2 ** 20;
   const disk = vps.disk_gb * 2 ** 30;
   return (
-    <article className="card flex flex-col p-5">
+    <article className="card lift flex flex-col p-5">
       <div className="flex items-start gap-3">
         <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-brand-soft text-brand"><Icon size={20} aria-hidden /></span>
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-base font-semibold"><Link to={`/vps/${vps.id}`} className="hover:text-brand">{vps.name}</Link></h2>
-          <p className="text-sm text-muted">{name}<br />{vps.osLabel}</p>
+          <p className="text-sm text-muted">{name}<br />{vps.osLabel}{admin && vps.owner && <><br />Customer: {vps.owner}</>}</p>
         </div>
         <State value={live.state} />
       </div>
@@ -52,7 +54,7 @@ function VpsCard({ vps, reload, onConsole }) {
       <div className="flex items-center gap-1 border-t border-line pt-3">
         <Link to={`/vps/${vps.id}`} className="mr-auto rounded-lg py-1.5 font-medium text-brand hover:text-brand-dark">Manage</Link>
         {vps.status === 'ready' && <>
-          <IconButton icon={SquareTerminal} label={`Open console of ${vps.name}`} disabled={live.state !== 'running'} onClick={() => onConsole(vps)} />
+          <IconButton icon={SquareTerminal} label={`Open terminal of ${vps.name}`} disabled={live.state !== 'running'} onClick={() => navigate(`/vps/${vps.id}/terminal`)} />
           <PowerButtons vps={vps} reload={reload} />
         </>}
       </div>
@@ -64,21 +66,19 @@ export function VpsList() {
   const { data, error, reload } = useApi('/vps', 3000);
   const { data: info, error: infoError } = useApi('/engines');
   const [creating, setCreating] = useState(false);
-  const [consoleFor, setConsoleFor] = useState(null);
   const toast = useToast();
   const create = <Button icon={Plus} disabled={!info} onClick={() => setCreating(true)}>Create VPS</Button>;
   return (
-    <Page title="VPS Instances" intro="Containers and virtual machines running on this server." actions={create}>
+    <Page title="VPS" intro="Your own servers with root access and a terminal in the browser." actions={create}>
       {infoError && <Notice tone="bad" className="mb-5">{infoError.message}</Notice>}
       {!data ? <Loading error={error} /> : data.length === 0
         ? <Card flush><Empty icon={Server} title="No VPS yet" action={create}>Pick an engine and an operating system, and your first VPS is ready within minutes.</Empty></Card>
-        : <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">{data.map((v) => <VpsCard key={v.id} vps={v} reload={reload} onConsole={setConsoleFor} />)}</div>}
+        : <div className="stagger grid gap-5 md:grid-cols-2 xl:grid-cols-3">{data.map((v) => <VpsCard key={v.id} vps={v} reload={reload} />)}</div>}
       {creating && <CreateVps info={info} onClose={() => setCreating(false)} onCreated={(vps) => {
         setCreating(false);
         toast(`${vps.name} is being created`);
         reload();
       }} />}
-      {consoleFor && <WebConsole vps={consoleFor} onClose={() => setConsoleFor(null)} />}
     </Page>
   );
 }

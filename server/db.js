@@ -74,6 +74,44 @@ db.exec(`
   );
 `);
 
+// Version 2 adds customer accounts. Rows without an owner belong to the administrator.
+const columns = (table) => db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+function addColumn(table, name, definition) {
+  if (columns(table).includes(name)) return false;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
+  return true;
+}
+db.exec(`
+  CREATE TABLE IF NOT EXISTS plans (
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, price TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL DEFAULT 0,
+    max_vps INTEGER NOT NULL, max_sites INTEGER NOT NULL, max_minecraft INTEGER NOT NULL, max_apps INTEGER NOT NULL,
+    max_databases INTEGER NOT NULL, max_backups INTEGER NOT NULL,
+    vcpus INTEGER NOT NULL, memory_mb INTEGER NOT NULL, disk_gb INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS minecraft (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER REFERENCES users(id), name TEXT NOT NULL UNIQUE,
+    type TEXT NOT NULL, version TEXT NOT NULL, java INTEGER NOT NULL, vcpus INTEGER NOT NULL, memory_mb INTEGER NOT NULL,
+    disk_gb INTEGER NOT NULL, port INTEGER NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'provisioning',
+    progress TEXT, error TEXT, created INTEGER NOT NULL
+  );
+`);
+// Every account that existed before version 2 was an administrator.
+if (addColumn('users', 'role', "TEXT NOT NULL DEFAULT 'customer'")) db.exec("UPDATE users SET role = 'admin'");
+addColumn('users', 'email', "TEXT NOT NULL DEFAULT ''");
+addColumn('users', 'plan_id', 'INTEGER REFERENCES plans(id)');
+addColumn('users', 'blocked', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('users', 'created', 'INTEGER NOT NULL DEFAULT 0');
+for (const table of ['vps', 'sites', 'apps', 'databases', 'ssh_keys', 'backups']) addColumn(table, 'user_id', 'INTEGER REFERENCES users(id)');
+addColumn('sites', 'options', "TEXT NOT NULL DEFAULT '{}'");
+if (!db.prepare('SELECT 1 FROM plans').get()) {
+  const add = db.prepare(`INSERT INTO plans (position, name, max_vps, max_sites, max_minecraft, max_apps, max_databases, max_backups, vcpus, memory_mb, disk_gb)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  add.run(1, 'Titanium', 1, 1, 1, 1, 1, 2, 1, 2048, 20);
+  add.run(2, 'Platinum', 2, 3, 1, 2, 3, 4, 2, 4096, 40);
+  add.run(3, 'Vibranium', 3, 10, 2, 4, 10, 8, 4, 8192, 80);
+  add.run(4, 'Adamantium', 5, 25, 4, 8, 25, 15, 6, 16384, 160);
+}
+
 const cache = new Map();
 const prepare = (sql) => {
   if (!cache.has(sql)) cache.set(sql, db.prepare(sql));

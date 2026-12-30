@@ -3,17 +3,19 @@ import { Cloud, Code, ExternalLink, KeyRound, Newspaper, PenTool, Play, ScrollTe
 import { Badge, Button, Card, Confirm, Field, FormModal, IconButton, Loading, Logs, Modal, Notice, Page, Secret, State, Table, useAction, useToast } from '../components/ui.jsx';
 import { del, post, useApi } from '../lib/api.js';
 import { megabytes } from '../lib/format.js';
+import { useIsAdmin } from '../lib/session.js';
 
 const ICONS = { wordpress: PenTool, ghost: Newspaper, nextcloud: Cloud, nodejs: Code };
 
 function Install({ app, onClose, onDone }) {
+  const admin = useIsAdmin();
   const [form, setForm] = useState({ slug: app.id, domain: '', repo: '', startCommand: '' });
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
   return (
     <FormModal title={`Install ${app.name}`} submitLabel="Install" onClose={onClose} submit={async () => { await post('/apps', { type: app.id, ...form, domain: form.domain.trim().toLowerCase() }); onDone(); }}>
       <Field label="Name" hint="Lowercase letters, digits and dashes."><input className="field" value={form.slug} onChange={set('slug')} pattern="[a-z]([a-z0-9\-]{0,28}[a-z0-9])" required /></Field>
-      <Field label="Domain" hint="Point its DNS to this server first. HTTPS is set up automatically."><input className="field" value={form.domain} onChange={set('domain')} placeholder="blog.example.com" /></Field>
-      {!form.domain && <Notice tone="warn">Without a domain the app opens on a public port of this server, without HTTPS. Use this only for testing.</Notice>}
+      <Field label="Domain" hint="Point its DNS to this server first. HTTPS is set up automatically."><input className="field" value={form.domain} onChange={set('domain')} placeholder="blog.example.com" required={!admin} /></Field>
+      {admin && !form.domain && <Notice tone="warn">Without a domain the app opens on a public port of this server, without HTTPS. Use this only for testing.</Notice>}
       {app.options.repo && <Field label="Git repository" hint="A public https:// address. Leave empty for a sample app."><input className="field" value={form.repo} onChange={set('repo')} placeholder="https://github.com/you/your-app" /></Field>}
       {app.options.startCommand && <Field label="Start command" hint="Your app must listen on the PORT variable."><input className="field font-mono" value={form.startCommand} onChange={set('startCommand')} placeholder="npm start" /></Field>}
     </FormModal>
@@ -29,15 +31,16 @@ export function Apps() {
   const [dialog, setDialog] = useState(null);
   const [busy, run] = useAction();
   const toast = useToast();
+  const admin = useIsAdmin();
   const close = () => setDialog(null);
-  if (!data) return <Page title="1-Click App Store"><Loading error={error} /></Page>;
+  if (!data) return <Page title="App store"><Loading error={error} /></Page>;
   return (
-    <Page title="1-Click App Store" intro="Ready-made apps, each with its own database and private storage.">
-      <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
+    <Page title="App store" intro="Ready-made apps, each with its own database and private storage.">
+      <div className="stagger grid gap-5 sm:grid-cols-2 xl:grid-cols-4">
         {data.catalog.map((a) => {
           const Icon = ICONS[a.id];
           return (
-            <article key={a.id} className="card flex flex-col p-5">
+            <article key={a.id} className="card lift flex flex-col p-5">
               <span className="mb-4 grid size-11 place-items-center rounded-xl bg-brand-soft text-brand"><Icon size={20} aria-hidden /></span>
               <div className="flex items-center gap-2"><h2 className="font-semibold">{a.name}</h2><Badge>{a.category}</Badge></div>
               <p className="mt-1 mb-4 flex-1 text-sm text-muted">{a.description} Needs about {megabytes(a.memoryMb)} of memory.</p>
@@ -52,7 +55,7 @@ export function Apps() {
             {data.installed.map((a) => (
               <tr key={a.id}>
                 <td className="td"><span className="font-medium">{a.slug}</span>{a.status === 'ready' && <a href={a.url} target="_blank" rel="noreferrer" className="flex items-center gap-1 text-[13px] text-brand">{a.url}<ExternalLink size={12} aria-hidden /></a>}{a.error && <p className="max-w-md text-[13px] break-words text-bad">{a.error}</p>}</td>
-                <td className="td">{a.name}</td><td className="td"><State value={a.state} /></td>
+                <td className="td">{a.name}{admin && a.owner && <div className="text-[13px] text-muted">Customer: {a.owner}</div>}</td><td className="td"><State value={a.state} /></td>
                 <td className="td"><div className="flex justify-end">
                   {a.status === 'ready' && <>
                     {a.state === 'running'

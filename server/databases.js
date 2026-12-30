@@ -1,3 +1,5 @@
+import { mine, ownerId } from './access.js';
+import { assertQuota } from './quota.js';
 import { chmod, mkdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { all, exec, get, insert, log } from './db.js';
@@ -80,16 +82,16 @@ function connection(row, password) {
 }
 
 export function registerDatabases(app) {
-  app.get('/api/databases', async () => {
+  app.get('/api/databases', async (req) => {
     const engines = await Promise.all(Object.entries(drivers).map(async ([id, d]) => {
       const ok = (await d.available()) !== null;
       return { id, label: d.label, port: d.port, ok, sizes: ok ? await d.sizes().catch(() => new Map()) : new Map() };
     }));
     const byId = new Map(engines.map((e) => [e.id, e]));
     return {
-      engines: engines.map(({ sizes, ...e }) => e),
-      databases: all('SELECT * FROM databases ORDER BY engine, name').map((d) => ({
-        ...d, size: byId.get(d.engine).sizes.get(d.name) || 0, path: d.engine === 'sqlite' ? sqliteFile(d.name) : null,
+      engines: engines.filter((e) => !ownerId(req) || e.id === 'mysql').map(({ sizes, ...e }) => e),
+      databases: mine(req, all('SELECT * FROM databases ORDER BY engine, name')).map((d) => ({
+        ...d, owner: d.user_id ? get('SELECT username FROM users WHERE id = ?', d.user_id)?.username : null, size: byId.get(d.engine).sizes.get(d.name) || 0, path: d.engine === 'sqlite' ? sqliteFile(d.name) : null,
       })),
     };
   });
@@ -100,6 +102,9 @@ export function registerDatabases(app) {
     }) },
   }, async (req) => {
     const { engine, name } = req.body;
+    const owner = ownerId(req);
+    if (owner && engine !== 'mysql') throw bad('Only MySQL databases are available for your account');
+    assertQuota(owner, { databases: 1 });
     const driver = drivers[engine];
     if ((await driver.available()) === null) throw bad(`${driver.label} is not running on this server`);
     if (await driver.exists(name)) throw conflict(`"${name}" is already used by another database or user`);
@@ -110,7 +115,13 @@ export function registerDatabases(app) {
       await driver.drop(name).catch(() => {});
       throw err;
     }
-    const row = { engine, name, username: driver.port ? name : '', created: Date.now() };
+    try {
+      assertQuota(owner, { databases: 1 }); // checked again, because creating took a moment
+    } catch (err) {
+      await driver.drop(name).catch(() => {});
+      throw err;
+    }
+    const row = { user_id: owner, engine, name, username: driver.port ? name : '', created: Date.now() };
     const id = insert('databases', row);
     log(`Database ${name} created (${driver.label})`);
     return { id, connection: connection(row, password) };

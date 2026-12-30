@@ -1,11 +1,14 @@
 import pty from 'node-pty';
 import { WebSocketServer } from 'ws';
 import { sameOrigin, sessionFrom, sessionValid } from './auth.js';
+import { owns } from './access.js';
 import { log } from './db.js';
 import { engines } from './engines/index.js';
+import { followLogs } from './minecraft.js';
 import { getReadyVps } from './vps.js';
 
-const MAX_TERMINALS = 20;
+const MAX_TERMINALS = 40;
+const MAX_PER_USER = 6;
 const size = (n, max) => Math.min(max, Math.max(2, Math.trunc(Number(n)) || 80));
 
 /**
@@ -19,23 +22,51 @@ export function registerTerminal(server) {
     const refuse = (status) => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
     socket.on('error', () => socket.destroy());
     const url = new URL(req.url, 'https://panel');
-    if (url.pathname !== '/ws/terminal') return refuse('404 Not Found');
+    if (!['/ws/terminal', '/ws/minecraft'].includes(url.pathname)) return refuse('404 Not Found');
     // Browsers do not apply CORS to WebSockets, so the origin has to be checked here.
     if (!sameOrigin(req)) return refuse('403 Forbidden');
     const session = sessionFrom(req);
     if (!session) return refuse('401 Unauthorized');
-    if (wss.clients.size >= MAX_TERMINALS) return refuse('503 Service Unavailable');
+    const open = [...wss.clients].filter((ws) => ws.userId === session.user_id).length;
+    if (wss.clients.size >= MAX_TERMINALS || (session.role !== 'admin' && open >= MAX_PER_USER)) return refuse('503 Service Unavailable');
+    if (url.pathname === '/ws/minecraft') {
+      const id = url.searchParams.get('id');
+      if (!owns(session, 'minecraft', id)) return refuse('404 Not Found');
+      return wss.handleUpgrade(req, socket, head, (ws) => {
+        ws.userId = session.user_id;
+        followLogs(ws, Number(id));
+        keepAlive(ws, session);
+      });
+    }
     let vps;
     try {
-      vps = getReadyVps(Number(url.searchParams.get('vps')));
+      const id = url.searchParams.get('vps');
+      if (!owns(session, 'vps', id)) throw new Error('not the owner');
+      vps = getReadyVps(Number(id));
     } catch {
       return refuse('404 Not Found');
     }
-    wss.handleUpgrade(req, socket, head, (ws) => open(ws, vps, session, url.searchParams));
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      ws.userId = session.user_id;
+      openTerminal(ws, vps, session, url.searchParams);
+    });
   });
 }
 
-function open(ws, vps, session, params) {
+/** Closes connections whose browser is gone or whose session has ended. */
+function keepAlive(ws, session) {
+  let alive = true;
+  ws.on('pong', () => { alive = true; });
+  const heartbeat = setInterval(() => {
+    if (!alive || !sessionValid(session.token)) return ws.terminate();
+    alive = false;
+    ws.ping();
+  }, 30_000);
+  ws.on('error', () => ws.terminate());
+  ws.on('close', () => clearInterval(heartbeat));
+}
+
+function openTerminal(ws, vps, session, params) {
   const { file, args, hint } = engines[vps.engine].consoleCommand(vps);
   if (hint) ws.send(Buffer.from(`\x1b[2m${hint}\x1b[0m\r\n`));
   const { PATH, HOME, LANG } = process.env;
@@ -52,7 +83,6 @@ function open(ws, vps, session, params) {
   log(`${vps.name}: console opened by ${session.username}`);
 
   let ended = false;
-  let alive = true;
   term.onData((data) => {
     ws.send(data);
     if (ws.bufferedAmount > 4 << 20) {
@@ -70,7 +100,7 @@ function open(ws, vps, session, params) {
     ws.close(1000, 'Session ended');
   });
 
-  ws.on('pong', () => { alive = true; });
+  keepAlive(ws, session);
   ws.on('message', (raw) => {
     if (ended) return;
     let msg;
@@ -82,14 +112,7 @@ function open(ws, vps, session, params) {
     if (msg.type === 'input' && typeof msg.data === 'string') term.write(msg.data);
     else if (msg.type === 'resize') term.resize(size(msg.cols, 500), size(msg.rows, 300));
   });
-  const heartbeat = setInterval(() => {
-    if (!alive || !sessionValid(session.token)) return ws.terminate();
-    alive = false;
-    ws.ping();
-  }, 30_000);
-  ws.on('error', () => ws.terminate());
   ws.on('close', () => {
-    clearInterval(heartbeat);
     if (ended) return;
     // `docker exec` leaves its shell running when it is killed, so ask the shell to exit first.
     if (vps.engine !== 'qemu') term.write('\x03\x04\x04');

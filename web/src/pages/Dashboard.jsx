@@ -1,61 +1,60 @@
 import { Link } from 'react-router-dom';
-import { Database, Globe, LayoutGrid, Server } from 'lucide-react';
-import { UsageCharts } from '../components/AreaChart.jsx';
-import { Badge, Card, Loading, Meter, Page, cx } from '../components/ui.jsx';
+import { ArrowRight, Database, Gamepad2, Globe, LayoutGrid, Server } from 'lucide-react';
+import { Card, Meter, Notice, Page, State } from '../components/ui.jsx';
 import { useApi } from '../lib/api.js';
-import { bytes, dateTime, duration, percent } from '../lib/format.js';
+import { megabytes } from '../lib/format.js';
+import { useSession } from '../lib/session.js';
 
-const COUNTS = [['vps', '/vps', Server, 'VPS instances'], ['sites', '/websites', Globe, 'Websites'], ['apps', '/apps', LayoutGrid, 'Apps'], ['databases', '/databases', Database, 'Databases']];
-const ENGINES = { docker: 'Docker', lxc: 'LXC (Incus)', qemu: 'QEMU/KVM' };
+const CREATE = [
+  ['/websites', Globe, 'Website', 'A domain with files, PHP or Node.js'], ['/minecraft', Gamepad2, 'Minecraft server', 'Your own world with plugins'], ['/vps', Server, 'VPS', 'A Linux server with root access'],
+  ['/apps', LayoutGrid, 'App', 'WordPress, Ghost or Nextcloud'], ['/databases', Database, 'Database', 'MySQL for your websites'],
+];
 
+/** The start page of a customer: only their own things and what their plan still allows. */
 export function Dashboard() {
-  const { data: host, error } = useApi('/host', 5000);
-  const { data: activity } = useApi('/activity', 15000);
-  const { data: engineInfo } = useApi('/engines');
-  if (!host) return <Page title="Dashboard"><Loading error={error} /></Page>;
+  const { user } = useSession();
+  const { data: me } = useApi('/me', 20_000);
+  const { data: site } = useApi('/public');
+  const { data: vps } = useApi('/vps', 5000);
+  const { data: games } = useApi('/minecraft', 5000);
+  const { data: sites } = useApi('/sites', 20_000);
+  const { plan, usage } = me || user;
+  const mine = [
+    ...(vps || []).map((v) => ({ key: `v${v.id}`, to: `/vps/${v.id}/overview`, icon: Server, name: v.name, text: v.osLabel, state: v.live.state })),
+    ...(games || []).map((g) => ({ key: `g${g.id}`, to: `/minecraft/${g.id}/overview`, icon: Gamepad2, name: g.name, text: g.live.players ? `${g.live.players.online} of ${g.live.players.max} players` : `Minecraft ${g.version}`, state: g.live.state })),
+    ...(sites?.sites || []).map((s) => ({ key: `s${s.id}`, to: `/websites/${s.id}/overview`, icon: Globe, name: s.domain, text: 'Website', state: s.running === false ? 'error' : 'running' })),
+  ];
   return (
-    <Page title="Dashboard" intro={`${host.hostname}${host.publicIp ? `, ${host.publicIp}` : ''}. Up for ${duration(host.uptime)}.`}>
-      <div className="mb-5 grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-4">
-        {COUNTS.map(([key, to, Icon, label]) => (
-          <Link key={key} to={to} className="card flex items-center gap-3 p-4 transition-colors hover:border-brand sm:gap-4 sm:p-5">
-            <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-brand-soft text-brand"><Icon size={20} aria-hidden /></span>
-            <span><span className="block text-2xl leading-tight font-bold">{host.counts[key]}</span><span className="text-sm text-muted">{label}</span></span>
+    <Page title={`Hello, ${user.username}`} intro={plan ? undefined : 'Your account is ready. A plan is all that is missing.'}>
+      {!plan && (
+        <Notice tone="warn" className="mb-6"><b>Your account has no plan yet.</b> {site?.supportLink ? <>Tell us which plan you want, and we switch it on: <a href={site.supportLink} className="font-medium underline" target="_blank" rel="noreferrer">contact us</a>.</> : 'We switch it on for you. After that you can create servers and websites here.'} <Link to="/#plans" className="font-medium underline">Compare plans</Link></Notice>
+      )}
+      <div className="stagger grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        {CREATE.map(([to, Icon, title, text]) => (
+          <Link key={to} to={to} className="card lift group p-5">
+            <Icon size={24} className="text-brand transition-transform duration-300 group-hover:-rotate-6 group-hover:scale-125" aria-hidden />
+            <span className="mt-4 flex items-center gap-1.5 font-semibold">{title}<ArrowRight size={15} className="opacity-0 transition group-hover:translate-x-1 group-hover:opacity-100" aria-hidden /></span>
+            <span className="mt-0.5 block text-sm text-muted">{text}</span>
           </Link>
         ))}
       </div>
-      <UsageCharts data={host.history} memoryTotal={host.memory.total} format={bytes} />
-      <div className="mt-5 grid items-start gap-5 lg:grid-cols-3">
-        <Card title="Server">
-          <div className="space-y-4">
-            <Meter label="Memory" value={host.memory.used} max={host.memory.total} text={`${bytes(host.memory.used)} of ${bytes(host.memory.total)}`} />
-            <Meter label="Disk" value={host.disk.used} max={host.disk.total} text={`${bytes(host.disk.used)} of ${bytes(host.disk.total)}`} />
-            {host.memory.swapTotal > 0 && <Meter label="Swap" value={host.memory.swapUsed} max={host.memory.swapTotal} text={percent((host.memory.swapUsed / host.memory.swapTotal) * 100)} />}
-          </div>
-          <dl className="mt-5 space-y-2 border-t border-line pt-4 text-sm">
-            {[['Processor', `${host.cores} threads, ${host.cpuModel}`], ['Load average', host.load.map((l) => l.toFixed(2)).join(', ')], ['Kernel', host.kernel], ['HostDeck', host.version]].map(([k, v]) => (
-              <div key={k} className="flex justify-between gap-4"><dt className="shrink-0 text-muted">{k}</dt><dd className="text-right break-words">{v}</dd></div>
-            ))}
-          </dl>
+      <div className="mt-6 grid items-start gap-5 lg:grid-cols-3">
+        <Card flush title="Your services" className="lg:col-span-2">
+          {mine.length === 0 ? <p className="px-5 pb-6 text-muted">Everything you create shows up here.</p> : (
+            <ul>{mine.map(({ key, to, icon: Icon, name, text, state }) => (
+              <li key={key} className="border-t border-line"><Link to={to} className="flex items-center gap-4 px-5 py-3.5 transition-colors hover:bg-canvas"><Icon size={20} className="shrink-0 text-brand" aria-hidden /><span className="min-w-0 flex-1"><b className="block truncate font-semibold">{name}</b><span className="block truncate text-sm text-muted">{text}</span></span><State value={state} /></Link></li>
+            ))}</ul>
+          )}
         </Card>
-        <Card title="Virtualization engines">
-          <ul className="space-y-4">
-            {engineInfo && Object.entries(engineInfo.engines).map(([id, e]) => (
-              <li key={id}>
-                <div className="flex items-center justify-between"><span className="font-medium">{ENGINES[id]}</span><Badge tone={e.ok ? (e.emulated ? 'warn' : 'good') : 'bad'}>{e.ok ? (e.emulated ? 'Slow emulation' : 'Ready') : 'Unavailable'}</Badge></div>
-                <p className="text-sm text-muted">{e.ok ? `Version ${e.version.replace('libvirt ', '')}` : e.reason}</p>
-              </li>
-            ))}
-          </ul>
-        </Card>
-        <Card title="Recent activity">
-          <ul className="max-h-80 space-y-3 overflow-y-auto text-sm">
-            {activity?.map((a) => (
-              <li key={a.id}>
-                <span className={cx('break-words', a.level === 'error' && 'text-bad', a.level === 'warning' && 'text-warn')}>{a.message}</span>
-                <span className="block text-[13px] text-muted">{dateTime(a.at)}</span>
-              </li>
-            ))}
-          </ul>
+        <Card title={plan ? `${plan.name} plan` : 'Your plan'}>
+          {!plan ? <p className="text-muted">What you use of your plan is shown here.</p> : (
+            <div className="space-y-4">
+              {[
+                ['Processor cores', usage.vcpus, plan.vcpus], ['Memory', usage.memoryMb, plan.memory_mb, megabytes], ['Storage', usage.diskGb, plan.disk_gb, (n) => `${n} GB`],
+                ['VPS', usage.vps, plan.max_vps], ['Websites', usage.sites, plan.max_sites], ['Minecraft servers', usage.minecraft, plan.max_minecraft], ['Apps', usage.apps, plan.max_apps], ['Databases', usage.databases, plan.max_databases], ['Backups', usage.backups, plan.max_backups],
+              ].map(([label, used, max, format = String]) => <Meter key={label} label={label} value={used} max={max} calm text={`${format(used)} of ${format(max)}`} />)}
+            </div>
+          )}
         </Card>
       </div>
     </Page>

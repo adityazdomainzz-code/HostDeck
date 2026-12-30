@@ -8,12 +8,15 @@ import { registerAuth } from './auth.js';
 import { registerBackups, startBackups } from './backups.js';
 import { registerDatabases } from './databases.js';
 import { registerFiles } from './files.js';
+import { registerMinecraft, startMinecraft } from './minecraft.js';
 import { startNetworkGuard } from './network.js';
 import { registerSecurity } from './security.js';
 import { registerSettings } from './settings.js';
 import { registerSites } from './sites.js';
+import { registerSpaces } from './space.js';
 import { registerTelemetry, startTelemetry } from './telemetry.js';
 import { registerTerminal } from './terminal.js';
+import { registerUsers } from './users.js';
 import { registerVps, startVpsMonitor } from './vps.js';
 
 const app = Fastify({
@@ -45,7 +48,7 @@ app.setErrorHandler((err, req, reply) => {
 });
 
 registerAuth(app);
-for (const register of [registerTelemetry, registerVps, registerSites, registerApps, registerDatabases, registerFiles, registerSecurity, registerBackups, registerSettings]) {
+for (const register of [registerTelemetry, registerUsers, registerVps, registerMinecraft, registerSites, registerSpaces, registerApps, registerDatabases, registerFiles, registerSecurity, registerBackups, registerSettings]) {
   register(app);
 }
 
@@ -60,6 +63,7 @@ startTelemetry();
 startNetworkGuard();
 startVpsMonitor();
 startApps();
+startMinecraft();
 startBackups();
 
 await app.listen({ port: config.port, host: config.host });

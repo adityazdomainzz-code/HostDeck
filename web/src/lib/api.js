@@ -20,29 +20,32 @@ export async function api(path, { method = 'GET', body, raw } = {}) {
     throw new ApiError(0, 'The panel cannot be reached. Check your connection.');
   }
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && path !== '/login') window.dispatchEvent(new Event('hostdeck:signed-out'));
+  if (res.status === 401 && !['/login', '/me'].includes(path)) window.dispatchEvent(new Event('hostdeck:signed-out'));
   if (!res.ok) throw new ApiError(res.status, data.error || `The server answered with status ${res.status}`);
   return data;
 }
 export const post = (path, body) => api(path, { method: 'POST', body });
 export const del = (path) => api(path, { method: 'DELETE' });
 
-/** Loads data and refreshes it every `interval` milliseconds while the tab is visible. */
+export const patch = (path, body) => api(path, { method: 'PATCH', body });
+export const put = (path, body) => api(path, { method: 'PUT', body });
+
+const EMPTY = { path: null, data: null, error: null };
+/** Loads data and refreshes it every `interval` milliseconds while the tab is visible. A path of null loads nothing. */
 export function useApi(path, interval = 0) {
-  const [state, setState] = useState({ data: null, error: null });
+  const [state, setState] = useState(EMPTY);
   const latest = useRef(0);
   const reload = useCallback(async () => {
     if (!path) return;
     const ticket = ++latest.current; // ignore answers that arrive after a newer request
     try {
       const data = await api(path);
-      if (ticket === latest.current) setState({ data, error: null });
+      if (ticket === latest.current) setState({ path, data, error: null });
     } catch (error) {
-      if (ticket === latest.current) setState((s) => ({ ...s, error }));
+      if (ticket === latest.current) setState((s) => ({ path, data: s.path === path ? s.data : null, error }));
     }
   }, [path]);
   useEffect(() => {
-    setState({ data: null, error: null });
     reload();
     const timer = interval && setInterval(() => { if (!document.hidden) reload(); }, interval);
     return () => {
@@ -50,5 +53,7 @@ export function useApi(path, interval = 0) {
       clearInterval(timer);
     };
   }, [reload, interval]);
-  return { ...state, reload };
+  // Never hand out the data of the previous path while the new one is loading.
+  const { data, error } = state.path === path ? state : EMPTY;
+  return { data, error, reload };
 }
